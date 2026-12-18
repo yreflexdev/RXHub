@@ -5727,11 +5727,18 @@ stage("4/9 Janela do menu", function()
 end)
 
 stage("5/9 Barra de abas", function()
-    sidebar = Instance.new("Frame")
+    -- barra das abas com rolagem (muitas abas nao cabem na altura do menu)
+    sidebar = Instance.new("ScrollingFrame")
     sidebar.Size = UDim2.new(0, 118, 1, -60)
     sidebar.Position = UDim2.fromOffset(8, 54)
     sidebar.BackgroundColor3 = COLORS.side
     sidebar.BorderSizePixel = 0
+    sidebar.ScrollingDirection = Enum.ScrollingDirection.Y
+    sidebar.ScrollBarThickness = 3
+    sidebar.ScrollBarImageColor3 = COLORS.accent
+    sidebar.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
+    sidebar.CanvasSize = UDim2.new()
+    sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y
     corner(sidebar, 10)
     stroke(sidebar, COLORS.stroke, 1, 0.5)
 
