@@ -134,6 +134,22 @@ function CFG.AutoExec.queue(force)
     return ok
 end
 
+-- webhook (Discord) + entrar em servidor pelo JobId
+CFG.Hook = {url = "", onFound = true, onEach = false, mention = false, found = {},
+    file = "RXHub_webhook.json"}
+pcall(function()
+    if isfile and readfile and isfile(CFG.Hook.file) then
+        local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.Hook.file))
+        if type(d) == "table" then
+            local H = CFG.Hook
+            H.url = type(d.url) == "string" and d.url or ""
+            H.onFound = d.onFound ~= false
+            H.onEach = d.onEach == true
+            H.mention = d.mention == true
+            H.found = type(d.found) == "table" and d.found or {}
+        end
+    end
+end)
 -- clima: procura servidor com o clima escolhido (estado salvo para continuar depois do teleporte)
 CFG.Weather = {target = "Aurora", hunting = false, waitTime = 10, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", visited = {}, history = {},
     file = "RXHub_weather.json"}
@@ -1091,7 +1107,7 @@ local function selectTab(name)
 end
 
 -- ordem das abas e titulos das categorias na barra lateral
-CFG.TAB_ORDER = {["AUTO MOB"] = 2, ["AUTO BOSS"] = 3, FARM = 4, PLAYER = 5, WEATHER = 6, ["FPS BOOST"] = 7, CONFIG = 8, ESP = 21, BUSCA = 22, CONSOLE = 23}
+CFG.TAB_ORDER = {["AUTO MOB"] = 2, ["AUTO BOSS"] = 3, FARM = 4, PLAYER = 5, WEATHER = 6, WEBHOOK = 7, ["FPS BOOST"] = 8, CONFIG = 9, ESP = 21, BUSCA = 22, CONSOLE = 23}
 
 local function makeTabHeader(text, order)
     local label = Instance.new("TextLabel")
@@ -6544,6 +6560,101 @@ stage("6/9 Abas", function()
         makeInfo(page, "Como funciona: espera o clima carregar; se não for o procurado, pega a lista de servidores públicos, entra num que ainda não visitou e o script volta sozinho lá (pelo link do loadstring, ou pelo RXHub.lua na pasta workspace do Xeno) e continua procurando. Achou: para, avisa na tela e toca um som.")
     end)
 
+    makePage("WEBHOOK", function(page)
+        local H = CFG.Hook
+        makeSection(page, "WEBHOOK (DISCORD)")
+        makeInput(page, "Link do webhook", H.url, function(text, box)
+            H.url = text
+            box.Text = text
+            if H.save then H.save() end
+        end)
+        makeToggle(page, "Enviar quando achar o clima procurado", H.onFound, function(v)
+            H.onFound = v
+            if H.save then H.save() end
+        end)
+        makeToggle(page, "Enviar também cada servidor checado", H.onEach, function(v)
+            H.onEach = v
+            if H.save then H.save() end
+        end)
+        makeToggle(page, "Marcar @everyone", H.mention, function(v)
+            H.mention = v
+            if H.save then H.save() end
+        end)
+        makeButton(page, "TESTAR WEBHOOK (ESTE SERVIDOR)", COLORS.accent, function()
+            local W = CFG.Weather
+            local cur = W.current and W.current() or "?"
+            if H.send then task.spawn(H.send, "Teste - servidor atual", 0xFEE75C, cur) end
+        end)
+        makeButton(page, "COPIAR CÓDIGO DESTE SERVIDOR", nil, function()
+            if setclipboard and H.joinCode then pcall(setclipboard, H.joinCode()) end
+        end)
+        H.status = makeInfo(page, "Webhook: " .. (H.url ~= "" and "configurado" or "sem link"), "status")
+
+        makeSection(page, "ENTRAR EM SERVIDOR")
+        local box = makeInput(page, "JobId, código ou link", "", function() end)
+        box.PlaceholderText = "cole aqui"
+        makeButton(page, "ENTRAR NO SERVIDOR", COLORS.on, function()
+            if H.join then H.join(box.Text) end
+        end)
+        makeButton(page, "COLAR DA ÁREA DE TRANSFERÊNCIA E ENTRAR", nil, function()
+            local ok, text = pcall(function() return getclipboard and getclipboard() end)
+            if ok and type(text) == "string" and text ~= "" then
+                box.Text = text
+                if H.join then H.join(text) end
+            elseif H.status then
+                H.status.Text = "O executor não deixa ler a área de transferência: cole no campo acima"
+            end
+        end)
+        makeInfo(page, "Aceita só o JobId, o código inteiro do webhook (TeleportToPlaceInstance(...)) ou o link do navegador. O hub roda de novo sozinho no servidor novo.")
+
+        makeSection(page, "SERVIDORES ENCONTRADOS")
+        local list = Instance.new("Frame")
+        list.Size = UDim2.new(1, 0, 0, 0)
+        list.AutomaticSize = Enum.AutomaticSize.Y
+        list.BackgroundTransparency = 1
+        list.LayoutOrder = nextOrder(page)
+        local l = Instance.new("UIListLayout")
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Padding = UDim.new(0, 4)
+        l.Parent = list
+        list.Parent = page
+        function H.refreshList()
+            for _, c in ipairs(list:GetChildren()) do
+                if c:IsA("GuiObject") then c:Destroy() end
+            end
+            if #H.found == 0 then
+                local e = Instance.new("TextLabel")
+                e.Size = UDim2.new(1, 0, 0, 22)
+                e.BackgroundTransparency = 1
+                e.Text = "Nenhum ainda (a aba WEATHER preenche quando achar)"
+                e.TextColor3 = COLORS.sub
+                e.Font = Enum.Font.Gotham
+                e.TextSize = 11
+                e.Parent = list
+                return
+            end
+            for i = #H.found, 1, -1 do
+                local f = H.found[i]
+                local b = Instance.new("TextButton")
+                b.Size = UDim2.new(1, 0, 0, 30)
+                b.BackgroundColor3 = COLORS.item
+                b.AutoButtonColor = true
+                b.TextColor3 = COLORS.text
+                b.Font = Enum.Font.GothamMedium
+                b.TextSize = 11
+                b.TextXAlignment = Enum.TextXAlignment.Left
+                b.Text = string.format("   %s  •  %s  •  %s   [ENTRAR]", f.t or "", tostring(f.weather), (f.job or ""):sub(1, 8))
+                b.LayoutOrder = #H.found - i
+                corner(b, 6)
+                b.Parent = list
+                connect(b.MouseButton1Click, function()
+                    if H.join then H.join(f.job .. " placeId=" .. tostring(f.place or game.PlaceId)) end
+                end)
+            end
+        end
+        H.refreshList()
+    end)
+
     makePage("FPS BOOST", function(page)
         makeSection(page, "CONTADOR")
         makeToggle(page, "Mostrar FPS na tela", false, function(v)
@@ -8284,6 +8395,7 @@ stage("8e Weather", function()
     end
 
     local function found(where)
+        if CFG.Hook.onWeatherFound then pcall(CFG.Hook.onWeatherFound, W.target) end
         W.hunting = false
         if W.toggle then W.toggle.set(false, true) end
         W.saveState()
@@ -8318,6 +8430,7 @@ stage("8e Weather", function()
             local left = W.waitTime - (os.clock() - t0)
             if left <= 0 then
                 table.insert(W.history, {job = game.JobId, weather = W.current() or "?", t = os.date("%H:%M")})
+                if CFG.Hook.onWeatherChecked then pcall(CFG.Hook.onWeatherChecked, W.current() or "?") end
                 if #W.history > 100 then table.remove(W.history, 1) end
                 table.insert(W.visited, game.JobId)
                 W.refreshHistory()
@@ -8352,7 +8465,7 @@ stage("8e Weather", function()
     W.refreshHistory()
     -- voltou de um teleporte com a procura ligada: continua sozinho
     if W.hunting then
-        task.delay(2, W.startHunt)
+        task.delay(5, W.startHunt) -- da tempo do webhook carregar
     end
 end)
 
@@ -8419,6 +8532,130 @@ stage("8b Aim FOV", function()
             connect(shots.ChildAdded, function(p)
                 pcall(Move.aimShotSeen, p)
             end)
+        end
+    end)
+end)
+
+-- ===== WEBHOOK + ENTRAR EM SERVIDOR =====
+stage("8g Webhook", function()
+    local H = CFG.Hook
+    local Http = game:GetService("HttpService")
+    local TeleportService = game:GetService("TeleportService")
+
+    function H.save()
+        if not writefile then return end
+        pcall(function()
+            writefile(H.file, Http:JSONEncode({url = H.url, onFound = H.onFound, onEach = H.onEach,
+                mention = H.mention, found = H.found}))
+        end)
+    end
+
+    local function requestFn()
+        return (syn and syn.request) or http_request or request or (http and http.request)
+            or (fluxus and fluxus.request)
+    end
+
+    -- codigo que entra direto neste servidor (cole no executor)
+    function H.joinCode(placeId, jobId)
+        return string.format('game:GetService("TeleportService"):TeleportToPlaceInstance(%d,\'%s\')',
+            placeId or game.PlaceId, jobId or game.JobId)
+    end
+
+    local function setStatus(t)
+        if H.status then H.status.Text = t end
+    end
+
+    -- manda a mensagem (embed) para o Discord
+    function H.send(title, color, weather)
+        if not H.url:match("^https://[%w%.]*discord[%w%.]*%.com/api/webhooks/") then
+            setStatus("Webhook: cole um link válido do Discord (…/api/webhooks/…)")
+            return false
+        end
+        local req = requestFn()
+        if not req then
+            setStatus("Webhook: o executor não tem request()")
+            return false
+        end
+        local players = #game:GetService("Players"):GetPlayers()
+        local maxp = game:GetService("Players").MaxPlayers
+        local job = game.JobId
+        local body = {
+            content = H.mention and "@everyone" or nil,
+            embeds = {{
+                title = title,
+                color = color,
+                fields = {
+                    {name = "🔗 Join Server", value = "```lua\n" .. H.joinCode(game.PlaceId, job) .. "\n```"},
+                    {name = "🌌 Clima", value = "`" .. tostring(weather or "?") .. "`", inline = true},
+                    {name = "👥 Jogadores", value = "`" .. players .. "/" .. maxp .. "`", inline = true},
+                    {name = "🆔 JobId", value = "`" .. job .. "`"},
+                    {name = "🌐 Link", value = string.format(
+                        "[Entrar pelo navegador](https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s)",
+                        game.PlaceId, job)},
+                },
+                footer = {text = "RX HUB | Webhook"},
+                timestamp = DateTime.now():ToIsoDate(),
+            }},
+        }
+        local ok, res = pcall(req, {
+            Url = H.url, Method = "POST",
+            Headers = {["Content-Type"] = "application/json"},
+            Body = Http:JSONEncode(body),
+        })
+        local code = ok and type(res) == "table" and (res.StatusCode or res.Status) or nil
+        if ok and (not code or (tonumber(code) and tonumber(code) < 300)) then
+            setStatus("Webhook enviado: " .. title .. " (" .. os.date("%H:%M:%S") .. ")")
+            return true
+        end
+        setStatus("Webhook falhou: " .. tostring(code or res))
+        return false
+    end
+
+    -- chamado pela aba WEATHER
+    function H.onWeatherFound(weather)
+        table.insert(H.found, {job = game.JobId, place = game.PlaceId, weather = weather, t = os.date("%d/%m %H:%M")})
+        if #H.found > 20 then table.remove(H.found, 1) end
+        H.save()
+        if H.refreshList then H.refreshList() end
+        if H.onFound and H.url ~= "" then
+            task.spawn(H.send, "🌌 " .. tostring(weather) .. " encontrado!", 0x57F287, weather)
+        end
+    end
+
+    function H.onWeatherChecked(weather)
+        if H.onEach and H.url ~= "" then
+            task.spawn(H.send, "Servidor checado", 0x5865F2, weather)
+        end
+    end
+
+    -- pega JobId (e PlaceId, se tiver) de um texto colado: so o JobId, o codigo inteiro ou o link
+    function H.parse(text)
+        local job = text:match("%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x")
+        local place = tonumber(text:match("TeleportToPlaceInstance%(%s*(%d+)") or text:match("placeId=(%d+)") or "")
+        return job, place or game.PlaceId
+    end
+
+    function H.join(text)
+        local job, place = H.parse(text or "")
+        if not job then
+            setStatus("Não achei um JobId nesse texto")
+            return
+        end
+        if job == game.JobId then
+            setStatus("Você já está nesse servidor")
+            return
+        end
+        pcall(CFG.AutoExec.queue)
+        setStatus("Entrando no servidor " .. job:sub(1, 8) .. "...")
+        local ok, err = pcall(function()
+            TeleportService:TeleportToPlaceInstance(place, job, player)
+        end)
+        if not ok then setStatus("Falhou: " .. tostring(err)) end
+    end
+
+    connect(TeleportService.TeleportInitFailed, function(plr, result, msg)
+        if plr == player then
+            setStatus("Não entrou: " .. tostring(result) .. "\n" .. tostring(msg) .. "\n(servidor cheio ou fechado?)")
         end
     end)
 end)
