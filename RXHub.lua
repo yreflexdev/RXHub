@@ -38,7 +38,7 @@ local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
 CFG.WEBHOOK_URL = "" -- cole aqui o link do webhook do Discord: "https://discord.com/api/webhooks/..."
-CFG.VERSION = "v18.12-1450" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-1455" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -8709,6 +8709,14 @@ stage("8g Webhook", function()
         if H.status then H.status.Text = t end
     end
 
+    -- link do navegador no formato do Roblox (play.roblox.com). O joinAttemptId e um
+    -- codigo novo por tentativa; quem escolhe o servidor e o gameInstanceId (JobId).
+    function H.browserLink(placeId, jobId)
+        return string.format(
+            "https://play.roblox.com/games/start?placeId=%d&gameInstanceId=%s&joinAttemptId=%s&showedMaturityRating=true",
+            placeId or game.PlaceId, jobId or game.JobId, Http:GenerateGUID(false):lower())
+    end
+
     -- manda a mensagem (embed) para o Discord
     function H.send(title, color, weather)
         if not H.url:match("^https://[%w%.]*discord[%w%.]*%.com/api/webhooks/") then
@@ -8733,8 +8741,7 @@ stage("8g Webhook", function()
                     {name = "🌌 Clima", value = "`" .. tostring(weather or "?") .. "`", inline = true},
                     {name = "👥 Jogadores", value = "`" .. players .. "/" .. maxp .. "`", inline = true},
                     {name = "🆔 JobId", value = "`" .. job .. "`"},
-                    {name = "🌐 Link", value = string.format(
-                        "https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s", game.PlaceId, job)},
+                    {name = "🌐 Link", value = H.browserLink(game.PlaceId, job)},
                 },
                 footer = {text = "RX HUB | Webhook"},
                 timestamp = DateTime.now():ToIsoDate(),
