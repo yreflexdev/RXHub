@@ -35,7 +35,7 @@ end
 -- CONFIGURACOES
 ----------------------------------------------------------------
 local CFG = {}
-CFG.VERSION = "v18.12-1440" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-1445" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -8746,16 +8746,56 @@ stage("8e Weather", function()
         return rows
     end
 
+    -- formatos do pedido: testa um por vez ate o servidor responder e guarda o que funcionou
+    W.remote.variants = {
+        {label = "()", args = {}},
+        {label = "(\"refresh\")", args = {"refresh"}},
+        {label = "(true)", args = {true}},
+        {label = "(\"open\")", args = {"open"}},
+        {label = "(\"list\")", args = {"list"}},
+        {label = "({})", args = {{}}},
+        {label = "(\"Hubs\")", args = {"Hubs"}},
+        {label = "(\"get\")", args = {"get"}},
+    }
+    W.remote.vi = 1           -- formato atual
+    W.remote.works = nil      -- formato que ja respondeu
+    W.remote.sent = 0
+
+    -- manda um pedido e espera a resposta; troca de formato se nao responder
+    function W.remote.ask(wait)
+        local folder = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        local r = folder and folder:FindFirstChild("RequestLargeHubs")
+        if not r then return false end
+        local v = W.remote.works or W.remote.variants[W.remote.vi]
+        local before = W.remote.updates
+        W.remote.sent += 1
+        pcall(function() r:FireServer(table.unpack(v.args)) end)
+        local t0 = os.clock()
+        while W.remote.updates == before and os.clock() - t0 < (wait or 3) do task.wait(0.1) end
+        if W.remote.updates ~= before then
+            if not W.remote.works then
+                W.remote.works = v
+                log("[WEATHER] RequestLargeHubs respondeu com " .. v.label)
+            end
+            return true
+        end
+        if not W.remote.works then
+            W.remote.vi = W.remote.vi % #W.remote.variants + 1
+        end
+        return false
+    end
+
     -- recebe sozinho: pede a lista a cada X segundos
     task.spawn(function()
         task.wait(8)
         while not unloaded do
+            local quick = false
             if W.remote.auto then
-                local folder = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-                local r = folder and folder:FindFirstChild("RequestLargeHubs")
-                if r then pcall(function() r:FireServer() end) end
+                local ok = W.remote.ask(3)
+                -- ainda procurando o formato certo: tenta o proximo logo
+                quick = not ok and not W.remote.works
             end
-            task.wait(math.max(5, W.remote.interval))
+            task.wait(quick and 2 or math.max(5, W.remote.interval))
         end
     end)
 
@@ -8775,19 +8815,17 @@ stage("8e Weather", function()
     -- pede a lista de hubs ao servidor (varios formatos, sem argumento primeiro)
     -- pede a lista agora (sem argumento: e o formato que o jogo responde)
     function W.requestHubs()
-        local folder = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-        local r = folder and folder:FindFirstChild("RequestLargeHubs")
-        if not r then return false, "RequestLargeHubs não existe" end
-        local before = W.remote.updates
-        pcall(function() r:FireServer() end)
-        local t0 = os.clock()
-        while W.remote.updates == before and os.clock() - t0 < 4 do task.wait(0.1) end
-        return W.remote.updates ~= before, W.remote.updates ~= before and "resposta recebida" or "sem resposta"
+        for _ = 1, (W.remote.works and 1 or #W.remote.variants) do
+            if W.remote.ask(3) then return true, "resposta recebida" end
+        end
+        return false, "sem resposta"
     end
 
     function W.remoteReport()
         local rows = W.remoteList()
         local lines = {"RX HUB - LEITURA DE OUTROS SERVIDORES",
+            "Pedidos enviados: " .. W.remote.sent .. " | formato que respondeu: "
+                .. (W.remote.works and W.remote.works.label or ("nenhum ainda (testando " .. W.remote.variants[W.remote.vi].label .. ")")),
             "Atualizações recebidas: " .. W.remote.updates .. " (última " .. tostring(W.remote.lastAtText or "-") .. ")",
             "Hubs abertos agora: " .. #rows .. (W.remote.empty and ("  (" .. W.remote.empty .. ")") or ""), ""}
         for _, e in ipairs(rows) do
