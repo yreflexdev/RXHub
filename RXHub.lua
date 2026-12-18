@@ -35,7 +35,10 @@ end
 -- CONFIGURACOES
 ----------------------------------------------------------------
 local CFG = {}
-CFG.VERSION = "v18.12-1445" -- aparece no titulo: confira se carregou a versao nova
+-- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
+CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
+CFG.WEBHOOK_URL = "" -- cole aqui o link do webhook do Discord: "https://discord.com/api/webhooks/..."
+CFG.VERSION = "v18.12-1450" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -66,7 +69,7 @@ CFG.Boss = {on = false, status = nil,
             minionsFirst = true, minionRange = 80},
     }}
 -- auto executar de novo ao trocar de servidor (queue_on_teleport)
-CFG.AutoExec = {on = true, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", file = "RXHub_autoexec.json", queued = false,
+CFG.AutoExec = {on = true, url = CFG.LOADSTRING_URL, file = "RXHub_autoexec.json", queued = false,
     delay = 12}
 pcall(function()
     if isfile and readfile and isfile(CFG.AutoExec.file) then
@@ -74,9 +77,7 @@ pcall(function()
         if type(d) == "table" then
             CFG.AutoExec.on = d.on ~= false
             CFG.AutoExec.delay = tonumber(d.delay) or CFG.AutoExec.delay
-            if type(d.url) == "string" and d.url ~= "" and not d.url:find("73eTVcwT", 1, true) then
-                CFG.AutoExec.url = d.url
-            end
+
         end
     end
 end)
@@ -135,14 +136,13 @@ function CFG.AutoExec.queue(force)
 end
 
 -- webhook (Discord) + entrar em servidor pelo JobId
-CFG.Hook = {url = "", onFound = true, onEach = false, mention = false, found = {},
+CFG.Hook = {url = CFG.WEBHOOK_URL, onFound = true, onEach = false, mention = false, found = {},
     file = "RXHub_webhook.json"}
 pcall(function()
     if isfile and readfile and isfile(CFG.Hook.file) then
         local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.Hook.file))
         if type(d) == "table" then
             local H = CFG.Hook
-            H.url = type(d.url) == "string" and d.url or ""
             H.onFound = d.onFound ~= false
             H.onEach = d.onEach == true
             H.mention = d.mention == true
@@ -151,7 +151,7 @@ pcall(function()
     end
 end)
 -- clima: procura servidor com o clima escolhido (estado salvo para continuar depois do teleporte)
-CFG.Weather = {target = "Aurora", hunting = false, waitTime = 10, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", visited = {}, history = {},
+CFG.Weather = {target = "Aurora", hunting = false, waitTime = 10, url = CFG.LOADSTRING_URL, keepGoing = false, visited = {}, history = {},
     file = "RXHub_weather.json"}
 pcall(function()
     if isfile and readfile and isfile(CFG.Weather.file) then
@@ -161,9 +161,7 @@ pcall(function()
             W.target = type(d.target) == "string" and d.target or W.target
             W.hunting = d.hunting == true
             W.waitTime = tonumber(d.waitTime) or W.waitTime
-            if type(d.url) == "string" and d.url ~= "" and not d.url:find("73eTVcwT", 1, true) then
-                W.url = d.url
-            end
+            W.keepGoing = d.keepGoing == true
             W.visited = type(d.visited) == "table" and d.visited or {}
             W.history = type(d.history) == "table" and d.history or {}
         end
@@ -6646,9 +6644,8 @@ stage("6/9 Abas", function()
             box.Text = tostring(W.waitTime)
             if W.saveState then W.saveState() end
         end)
-        makeInput(page, "Link do loadstring (raw)", W.url ~= "" and W.url or "", function(text, box)
-            W.url = text
-            box.Text = text
+        makeToggle(page, "Continuar trocando depois de avisar", W.keepGoing, function(v)
+            W.keepGoing = v
             if W.saveState then W.saveState() end
         end)
         makeButton(page, "TROCAR DE SERVIDOR AGORA", nil, function()
@@ -6661,94 +6658,14 @@ stage("6/9 Abas", function()
         end)
         W.statusLabel = makeInfo(page, "Procura desligada", "status")
         W.historyLabel = makeInfo(page, "Servidores checados: nenhum", "info")
-        makeSection(page, "OUTROS SERVIDORES (LISTA DE HUBS DO JOGO)")
-        makeInfo(page, "Lê a lista de hubs do próprio jogo (Showrooms → Hubs) sozinho, a cada X segundos, sem entrar. Quando abrir um hub, ele aparece aqui com jogadores, clima (se o jogo mandar) e ENTRAR. Hub novo com o clima procurado: avisa na tela e manda no webhook.")
-        makeToggle(page, "Receber sozinho", true, function(v)
-            if W.remote then W.remote.auto = v end
-        end)
-        makeInput(page, "Atualizar a cada (s)", 15, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 5 and n <= 300 and W.remote then W.remote.interval = n end
-            box.Text = tostring(W.remote and W.remote.interval or 15)
-        end)
-        W.remoteStatus = makeInfo(page, "Esperando a primeira atualização...", "status")
-        makeButton(page, "ATUALIZAR AGORA", COLORS.accent, function()
-            W.remoteStatus.Text = "Pedindo a lista de hubs..."
-            task.spawn(function()
-                local _, why = W.requestHubs()
-                if why ~= "resposta recebida" then W.remoteStatus.Text = "Sem resposta do servidor" end
-            end)
-        end)
-        makeButton(page, "COPIAR RELATÓRIO DOS DADOS", nil, function()
-            local text = W.remoteReport()
-            if setclipboard then pcall(setclipboard, text) end
-            if writefile then pcall(writefile, "RXHub_servidores.txt", text) end
-            W.remoteStatus.Text = "Relatório copiado e salvo em RXHub_servidores.txt"
-        end)
-        local list = Instance.new("Frame")
-        list.Size = UDim2.new(1, 0, 0, 0)
-        list.AutomaticSize = Enum.AutomaticSize.Y
-        list.BackgroundTransparency = 1
-        list.LayoutOrder = nextOrder(page)
-        local ll = Instance.new("UIListLayout")
-        ll.SortOrder = Enum.SortOrder.LayoutOrder
-        ll.Padding = UDim.new(0, 4)
-        ll.Parent = list
-        list.Parent = page
-        function W.refreshRemote()
-            for _, c in ipairs(list:GetChildren()) do
-                if c:IsA("GuiObject") then c:Destroy() end
-            end
-            local rows = W.remoteList()
-            local t = (W.target or ""):lower()
-            table.sort(rows, function(a, b)
-                local am = a.weather and t ~= "" and a.weather:lower():find(t, 1, true) and 1 or 0
-                local bm = b.weather and t ~= "" and b.weather:lower():find(t, 1, true) and 1 or 0
-                if am ~= bm then return am > bm end
-                return (tonumber(a.players) or 0) > (tonumber(b.players) or 0)
-            end)
-            W.remoteStatus.Text = string.format("Atualizado %s  •  hubs abertos: %d%s",
-                tostring(W.remote.lastAtText or "-"), #rows,
-                (#rows == 0 and W.remote.empty) and ("\n" .. W.remote.empty) or "")
-            for i, e in ipairs(rows) do
-                if i > 25 then break end
-                local hit = e.weather and t ~= "" and e.weather:lower():find(t, 1, true)
-                local b = Instance.new("TextButton")
-                b.Size = UDim2.new(1, 0, 0, 32)
-                b.BackgroundColor3 = hit and Color3.fromRGB(40, 90, 60) or COLORS.item
-                b.TextColor3 = COLORS.text
-                b.Font = Enum.Font.GothamMedium
-                b.TextSize = 11
-                b.TextXAlignment = Enum.TextXAlignment.Left
-                b.TextTruncate = Enum.TextTruncate.AtEnd
-                local who = e.name and tostring(e.name) or (e.job and e.job:sub(1, 8)) or tostring(e.key)
-                local pl = e.players and (tostring(e.players) .. (e.max and ("/" .. tostring(e.max)) or "") .. " jog.") or "? jog."
-                b.Text = string.format("   %s  •  %s  •  %s   %s", who, tostring(e.weather or "clima ?"), pl,
-                    e.job and "[ENTRAR]" or "[sem JobId]")
-                b.LayoutOrder = i
-                corner(b, 6)
-                b.Parent = list
-                connect(b.MouseButton1Click, function()
-                    if e.job and CFG.Hook.join then
-                        CFG.Hook.join(e.job)
-                    elseif W.remoteStatus then
-                        W.remoteStatus.Text = "Esse hub não veio com JobId. Dados: " .. tostring(e.raw)
-                    end
-                end)
-            end
-        end
-
-        makeInfo(page, "Como funciona: espera o clima carregar; se não for o procurado, pega a lista de servidores públicos, entra num que ainda não visitou e o script volta sozinho lá (pelo link do loadstring, ou pelo RXHub.lua na pasta workspace do Xeno) e continua procurando. Achou: para, avisa na tela e toca um som.")
+        makeInfo(page, "Como funciona: lê o clima do topo da tela; se não for o procurado, entra num servidor público que ainda não visitou, o script volta sozinho e continua. Achou: avisa no Discord (webhook), na tela e com som; para ali ou continua, conforme a opção acima.")
     end)
 
     makePage("WEBHOOK", function(page)
         local H = CFG.Hook
         makeSection(page, "WEBHOOK (DISCORD)")
-        makeInput(page, "Link do webhook", H.url, function(text, box)
-            H.url = text
-            box.Text = text
-            if H.save then H.save() end
-        end)
+        makeInfo(page, H.url ~= "" and "Webhook: configurado no script" or
+            "Webhook: sem link. Coloque em CFG.WEBHOOK_URL no começo do script.", H.url ~= "" and "status" or "warn")
         makeToggle(page, "Enviar quando achar o clima procurado", H.onFound, function(v)
             H.onFound = v
             if H.save then H.save() end
@@ -7401,11 +7318,7 @@ stage("6/9 Abas", function()
             A.on = v
             A.save()
         end)
-        makeInput(page, "Link do loadstring (raw)", A.url, function(text, box)
-            A.url = text
-            box.Text = text
-            A.save()
-        end)
+        makeInfo(page, "Link do script (fixo): " .. A.url, "info")
         makeInput(page, "Esperar depois de carregar (s)", A.delay, function(text, box)
             local n = tonumber(text)
             if n and n >= 0 and n <= 60 then A.delay = n end
@@ -8386,7 +8299,7 @@ stage("8e Weather", function()
         if not writefile then return end
         pcall(function()
             writefile(W.file, Http:JSONEncode({
-                hunting = W.hunting, target = W.target, waitTime = W.waitTime, url = W.url,
+                hunting = W.hunting, target = W.target, waitTime = W.waitTime, keepGoing = W.keepGoing,
                 visited = W.visited, history = W.history,
             }))
         end)
@@ -8541,320 +8454,6 @@ stage("8e Weather", function()
         return table.concat(lines, "\n")
     end
 
-    ----------------------------------------------------------------
-    -- LER OUTROS SERVIDORES (pelo proprio jogo)
-    -- O Above tem uma lista de hubs grandes (aba Showrooms -> Hubs):
-    -- RequestLargeHubs (pedido) -> LargeHubsState (resposta). Tambem escuta
-    -- ServerEventUpdate / NewsFeed / Announcement / NotificationFeed.
-    -- Tudo que chegar e salvo; servidores com JobId viram uma lista com ENTRAR,
-    -- e o clima aparece se o jogo mandar junto.
-    ----------------------------------------------------------------
-    W.remote = {payloads = {}, servers = {}, lastAt = 0}
-    local WATCH = {"LargeHubsState", "ServerEventUpdate", "NewsFeed", "Announcement",
-        "NotificationFeed", "IslandsData", "ShowroomsState"}
-    local UUID = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
-    local WEATHER_WORDS = {"weather", "clima", "aurora", "rain", "storm", "snow", "fog", "clear",
-        "thunder", "blizzard", "sunny", "cloud", "wind"}
-
-    -- transforma qualquer coisa em texto legivel (tabelas com profundidade limitada)
-    local function dump(v, depth, seen)
-        depth = depth or 0
-        seen = seen or {}
-        local t = typeof(v)
-        if t == "table" then
-            if seen[v] then return "{...}" end
-            if depth > 6 then return "{...}" end
-            seen[v] = true
-            local parts, n = {}, 0
-            for k, x in pairs(v) do
-                n += 1
-                if n > 60 then table.insert(parts, "..."); break end
-                table.insert(parts, tostring(k) .. "=" .. dump(x, depth + 1, seen))
-            end
-            return "{" .. table.concat(parts, ", ") .. "}"
-        elseif t == "string" then
-            return string.format("%q", #v > 200 and (v:sub(1, 200) .. "...") or v)
-        elseif t == "Instance" then
-            return "<" .. v:GetFullName() .. ">"
-        end
-        return tostring(v)
-    end
-
-    -- procura entradas de servidor (tabela com um JobId dentro)
-    local function findServers(v, out, depth, seen)
-        depth = depth or 0
-        seen = seen or {}
-        if type(v) ~= "table" or depth > 6 or seen[v] then return end
-        seen[v] = true
-        local job, info = nil, {}
-        for k, x in pairs(v) do
-            if type(x) == "string" and x:match(UUID) then
-                job = job or x:match(UUID)
-            end
-            if type(x) == "string" or type(x) == "number" or type(x) == "boolean" then
-                info[tostring(k)] = x
-            end
-        end
-        if job then
-            local weather
-            for k, x in pairs(info) do
-                local kl = k:lower()
-                if kl:find("weather", 1, true) or kl:find("clima", 1, true) then
-                    weather = tostring(x)
-                end
-            end
-            if not weather then
-                for _, x in pairs(info) do
-                    if type(x) == "string" then
-                        local xl = x:lower()
-                        for _, w in ipairs(WEATHER_WORDS) do
-                            if w ~= "weather" and xl:find(w, 1, true) then weather = x break end
-                        end
-                    end
-                    if weather then break end
-                end
-            end
-            out[job] = {job = job, weather = weather, info = info, at = os.clock()}
-        end
-        for _, x in pairs(v) do
-            if type(x) == "table" then findServers(x, out, depth + 1, seen) end
-        end
-    end
-
-    W.remote.auto = true
-    W.remote.interval = 15
-    W.remote.hubs = {}       -- [chave] = hub atual (da ultima LargeHubsState)
-    W.remote.empty = nil     -- texto do jogo quando nao tem hub ("No hubs are open right now.")
-    W.remote.lastText = {}
-    W.remote.updates = 0
-
-    local function firstUUID(v, depth)
-        depth = depth or 0
-        if type(v) == "string" then return v:match(UUID) end
-        if type(v) ~= "table" or depth > 4 then return nil end
-        for _, x in pairs(v) do
-            local u = firstUUID(x, depth + 1)
-            if u then return u end
-        end
-        return nil
-    end
-
-    local function pick(t, names)
-        for _, n in ipairs(names) do
-            if t[n] ~= nil then return t[n] end
-        end
-        return nil
-    end
-
-    -- um hub da lista do jogo -> entrada da nossa lista
-    local function hubEntry(h, i)
-        local info = {}
-        if type(h) == "table" then
-            for k, x in pairs(h) do
-                if type(x) ~= "table" then info[tostring(k)] = x end
-            end
-        else
-            info.value = h
-        end
-        local job = firstUUID(h)
-        local weather = type(h) == "table" and pick(h, {"weather", "Weather", "clima", "WeatherName", "weatherName"}) or nil
-        if not weather then
-            for _, x in pairs(info) do
-                if type(x) == "string" then
-                    local xl = x:lower()
-                    for _, w in ipairs(WEATHER_WORDS) do
-                        if w ~= "weather" and xl:find(w, 1, true) then weather = x break end
-                    end
-                end
-                if weather then break end
-            end
-        end
-        return {
-            key = job or tostring(type(h) == "table" and pick(h, {"id", "Id", "hubId", "HubId", "code", "name", "Name"}) or i),
-            job = job,
-            weather = weather and tostring(weather) or nil,
-            name = type(h) == "table" and pick(h, {"name", "Name", "title", "Title", "owner", "Owner"}) or nil,
-            players = type(h) == "table" and pick(h, {"players", "Players", "playing", "count", "Count", "playerCount"}) or nil,
-            max = type(h) == "table" and pick(h, {"max", "Max", "maxPlayers", "capacity", "Capacity"}) or nil,
-            info = info, raw = dump(h), at = os.clock(), source = "LargeHubsState",
-        }
-    end
-
-    local function onPayload(name, ...)
-        local args = {...}
-        local text = dump(args)
-        W.remote.lastAt = os.clock()
-        W.remote.lastAtText = os.date("%H:%M:%S")
-        W.remote.updates += 1
-        -- so guarda no relatorio quando mudou (antes repetia o mesmo pacote varias vezes)
-        if W.remote.lastText[name] ~= text then
-            W.remote.lastText[name] = text
-            table.insert(W.remote.payloads, os.date("%H:%M:%S") .. "  " .. name .. "  " .. text)
-            if #W.remote.payloads > 40 then table.remove(W.remote.payloads, 1) end
-        end
-
-        if name == "LargeHubsState" and type(args[1]) == "table" then
-            local data = args[1]
-            local list = data.hubs or data.Hubs or data.list or data
-            local new, newKeys = {}, {}
-            if type(list) == "table" then
-                local i = 0
-                for _, h in pairs(list) do
-                    if type(h) == "table" then
-                        i += 1
-                        local e = hubEntry(h, i)
-                        new[e.key] = e
-                        if not W.remote.hubs[e.key] then table.insert(newKeys, e) end
-                    end
-                end
-            end
-            W.remote.hubs = new
-            W.remote.empty = type(data.empty) == "string" and data.empty or nil
-            -- hub novo com o clima procurado: avisa e manda no webhook
-            local t = (W.target or ""):lower()
-            for _, e in ipairs(newKeys) do
-                if e.weather and t ~= "" and e.weather:lower():find(t, 1, true) then
-                    pcall(function()
-                        game:GetService("StarterGui"):SetCore("SendNotification",
-                            {Title = "RX HUB", Text = W.target .. " em outro servidor! (aba WEATHER)", Duration = 12})
-                    end)
-                    if CFG.Hook.sendRemote then task.spawn(CFG.Hook.sendRemote, e) end
-                end
-            end
-        else
-            local found = {}
-            findServers(args, found)
-            for job, e in pairs(found) do
-                e.key, e.source = job, name
-                W.remote.servers[job] = e
-            end
-        end
-        if W.refreshRemote then pcall(W.refreshRemote) end
-    end
-
-    -- todos os servidores conhecidos (hubs atuais + os vistos em outros avisos nos ultimos 10 min)
-    function W.remoteList()
-        local rows = {}
-        for _, e in pairs(W.remote.hubs) do table.insert(rows, e) end
-        for k, e in pairs(W.remote.servers) do
-            if os.clock() - (e.at or 0) > 600 then
-                W.remote.servers[k] = nil
-            elseif not W.remote.hubs[k] then
-                table.insert(rows, e)
-            end
-        end
-        return rows
-    end
-
-    -- formatos do pedido: testa um por vez ate o servidor responder e guarda o que funcionou
-    W.remote.variants = {
-        {label = "()", args = {}},
-        {label = "(\"refresh\")", args = {"refresh"}},
-        {label = "(true)", args = {true}},
-        {label = "(\"open\")", args = {"open"}},
-        {label = "(\"list\")", args = {"list"}},
-        {label = "({})", args = {{}}},
-        {label = "(\"Hubs\")", args = {"Hubs"}},
-        {label = "(\"get\")", args = {"get"}},
-    }
-    W.remote.vi = 1           -- formato atual
-    W.remote.works = nil      -- formato que ja respondeu
-    W.remote.sent = 0
-
-    -- manda um pedido e espera a resposta; troca de formato se nao responder
-    function W.remote.ask(wait)
-        local folder = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
-        local r = folder and folder:FindFirstChild("RequestLargeHubs")
-        if not r then return false end
-        local v = W.remote.works or W.remote.variants[W.remote.vi]
-        local before = W.remote.updates
-        W.remote.sent += 1
-        pcall(function() r:FireServer(table.unpack(v.args)) end)
-        local t0 = os.clock()
-        while W.remote.updates == before and os.clock() - t0 < (wait or 3) do task.wait(0.1) end
-        if W.remote.updates ~= before then
-            if not W.remote.works then
-                W.remote.works = v
-                log("[WEATHER] RequestLargeHubs respondeu com " .. v.label)
-            end
-            return true
-        end
-        if not W.remote.works then
-            W.remote.vi = W.remote.vi % #W.remote.variants + 1
-        end
-        return false
-    end
-
-    -- recebe sozinho: pede a lista a cada X segundos
-    task.spawn(function()
-        task.wait(8)
-        while not unloaded do
-            local quick = false
-            if W.remote.auto then
-                local ok = W.remote.ask(3)
-                -- ainda procurando o formato certo: tenta o proximo logo
-                quick = not ok and not W.remote.works
-            end
-            task.wait(quick and 2 or math.max(5, W.remote.interval))
-        end
-    end)
-
-    pcall(function()
-        local folder = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 10)
-        if not folder then return end
-        for _, name in ipairs(WATCH) do
-            local r = folder:FindFirstChild(name)
-            if r and r:IsA("RemoteEvent") then
-                connect(r.OnClientEvent, function(...)
-                    pcall(onPayload, name, ...)
-                end)
-            end
-        end
-    end)
-
-    -- pede a lista de hubs ao servidor (varios formatos, sem argumento primeiro)
-    -- pede a lista agora (sem argumento: e o formato que o jogo responde)
-    function W.requestHubs()
-        for _ = 1, (W.remote.works and 1 or #W.remote.variants) do
-            if W.remote.ask(3) then return true, "resposta recebida" end
-        end
-        return false, "sem resposta"
-    end
-
-    function W.remoteReport()
-        local rows = W.remoteList()
-        local lines = {"RX HUB - LEITURA DE OUTROS SERVIDORES",
-            "Pedidos enviados: " .. W.remote.sent .. " | formato que respondeu: "
-                .. (W.remote.works and W.remote.works.label or ("nenhum ainda (testando " .. W.remote.variants[W.remote.vi].label .. ")")),
-            "Atualizações recebidas: " .. W.remote.updates .. " (última " .. tostring(W.remote.lastAtText or "-") .. ")",
-            "Hubs abertos agora: " .. #rows .. (W.remote.empty and ("  (" .. W.remote.empty .. ")") or ""), ""}
-        for _, e in ipairs(rows) do
-            table.insert(lines, string.format("%s | clima: %s | jogadores: %s | JobId: %s | via %s",
-                tostring(e.name or e.key), tostring(e.weather or "?"), tostring(e.players or "?"),
-                tostring(e.job or "-"), e.source or "?"))
-            if e.raw then table.insert(lines, "    " .. e.raw) end
-        end
-        -- a lista de hubs na tela do jogo (Showrooms -> Hubs), se ja tiver sido aberta
-        pcall(function()
-            local pg = player:FindFirstChildOfClass("PlayerGui")
-            local hubs = pg and pg:FindFirstChild("AboveShowrooms", true)
-            hubs = hubs and hubs:FindFirstChild("Hubs", true)
-            if hubs then
-                table.insert(lines, "")
-                table.insert(lines, "TELA Showrooms > Hubs:")
-                for _, d in ipairs(hubs:GetDescendants()) do
-                    if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" then
-                        table.insert(lines, "  " .. d:GetFullName():gsub("^.*Hubs%.", "") .. " = " .. d.Text)
-                    end
-                end
-            end
-        end)
-        table.insert(lines, "")
-        table.insert(lines, "DADOS RECEBIDOS (" .. #W.remote.payloads .. "):")
-        for _, p in ipairs(W.remote.payloads) do table.insert(lines, p) end
-        return table.concat(lines, "\n")
-    end
-
     function W.refreshHistory()
         if not W.historyLabel then return end
         local lines = {"Servidores checados: " .. #W.history}
@@ -8927,8 +8526,10 @@ stage("8e Weather", function()
 
     local function found(where)
         if CFG.Hook.onWeatherFound then pcall(CFG.Hook.onWeatherFound, W.target) end
-        W.hunting = false
-        if W.toggle then W.toggle.set(false, true) end
+        if not W.keepGoing then
+            W.hunting = false
+            if W.toggle then W.toggle.set(false, true) end
+        end
         W.saveState()
         setStatus("ACHOU " .. W.target .. "!\n" .. where)
         pcall(function()
@@ -8956,7 +8557,13 @@ stage("8e Weather", function()
                 table.insert(W.history, {job = game.JobId, weather = W.target, t = os.date("%H:%M")})
                 W.refreshHistory()
                 found(where)
-                break
+                if not W.keepGoing then break end
+                -- continuar: espera o webhook sair e vai para o proximo servidor
+                table.insert(W.visited, game.JobId)
+                W.saveState()
+                task.wait(4)
+                W.hop("auto")
+                t0 = os.clock()
             end
             local left = W.waitTime - (os.clock() - t0)
             -- o clima do topo da tela ja apareceu e nao e o procurado: troca na hora
@@ -9082,7 +8689,7 @@ stage("8g Webhook", function()
     function H.save()
         if not writefile then return end
         pcall(function()
-            writefile(H.file, Http:JSONEncode({url = H.url, onFound = H.onFound, onEach = H.onEach,
+            writefile(H.file, Http:JSONEncode({onFound = H.onFound, onEach = H.onEach,
                 mention = H.mention, found = H.found}))
         end)
     end
@@ -9127,8 +8734,7 @@ stage("8g Webhook", function()
                     {name = "👥 Jogadores", value = "`" .. players .. "/" .. maxp .. "`", inline = true},
                     {name = "🆔 JobId", value = "`" .. job .. "`"},
                     {name = "🌐 Link", value = string.format(
-                        "[Entrar pelo navegador](https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s)",
-                        game.PlaceId, job)},
+                        "https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s", game.PlaceId, job)},
                 },
                 footer = {text = "RX HUB | Webhook"},
                 timestamp = DateTime.now():ToIsoDate(),
@@ -9146,30 +8752,6 @@ stage("8g Webhook", function()
         end
         setStatus("Webhook falhou: " .. tostring(code or res))
         return false
-    end
-
-    -- hub de OUTRO servidor com o clima procurado (vem da lista de hubs do jogo)
-    function H.sendRemote(e)
-        if not H.onFound or H.url == "" then return end
-        local req = requestFn()
-        if not req or not e.job then return end
-        local body = {
-            content = H.mention and "@everyone" or nil,
-            embeds = {{
-                title = "🌌 " .. tostring(e.weather) .. " em outro servidor!",
-                color = 0x57F287,
-                fields = {
-                    {name = "🔗 Join Server", value = "```lua\n" .. H.joinCode(game.PlaceId, e.job) .. "\n```"},
-                    {name = "🌌 Clima", value = "`" .. tostring(e.weather) .. "`", inline = true},
-                    {name = "👥 Jogadores", value = "`" .. tostring(e.players or "?") .. "`", inline = true},
-                    {name = "🆔 JobId", value = "`" .. e.job .. "`"},
-                },
-                footer = {text = "RX HUB | Webhook (lista de hubs)"},
-                timestamp = DateTime.now():ToIsoDate(),
-            }},
-        }
-        pcall(req, {Url = H.url, Method = "POST", Headers = {["Content-Type"] = "application/json"},
-            Body = Http:JSONEncode(body)})
     end
 
     -- chamado pela aba WEATHER
