@@ -1,7 +1,6 @@
 -- RX HUB - CARREGAMENTO GRADUAL
 -- Xeno
--- Carrega por etapas, com pausas. O progresso vai para a area de transferencia:
--- se o jogo fechar, cole (Ctrl+V) no Bloco de Notas para ver onde parou.
+-- Carrega por etapas, com pausas. O progresso vai para hub_log.txt (pasta workspace do Xeno).
 -- Teclas: H hitboxes | N nomes | G auto mob | J arvores | M menu | F6 descarregar
 
 -- ===== ESPERA O JOGO CARREGAR (evita crash ao entrar/trocar de servidor) =====
@@ -67,7 +66,7 @@ CFG.Boss = {on = false, status = nil,
     }}
 -- auto executar de novo ao trocar de servidor (queue_on_teleport)
 CFG.AutoExec = {on = true, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", file = "RXHub_autoexec.json", queued = false,
-    delay = 8}
+    delay = 12}
 pcall(function()
     if isfile and readfile and isfile(CFG.AutoExec.file) then
         local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.AutoExec.file))
@@ -205,6 +204,7 @@ CFG.ROUTE_COLOR = Color3.fromRGB(80, 200, 255)
 -- LOG (console + area de transferencia + arquivo)
 ----------------------------------------------------------------
 local logBuffer = ""
+local logPending = false
 local clip = setclipboard or toclipboard
 local Console = {lines = {}}   -- aba CONSOLE (funcoes definidas mais abaixo)
 
@@ -216,12 +216,17 @@ local function log(msg)
         pcall(Console.push, (m:find("ERRO", 1, true) and "ERRO") or "LOG", m)
     end
 
-    if clip then
-        pcall(clip, logBuffer)
+    -- buffer limitado (antes crescia sem fim e era copiado/salvo a cada linha)
+    if #logBuffer > 20000 then
+        logBuffer = logBuffer:sub(-15000)
     end
-
-    if writefile then
-        pcall(writefile, "hub_log.txt", logBuffer)
+    -- grava no arquivo no maximo 1x por segundo (fora do momento da chamada)
+    if writefile and not logPending then
+        logPending = true
+        task.delay(1, function()
+            logPending = false
+            pcall(writefile, "hub_log.txt", logBuffer)
+        end)
     end
 end
 
@@ -243,6 +248,7 @@ local function stage(name, fn)
         loadFailed = true
         log("ERRO em " .. name .. ": " .. tostring(err))
         warn("[HUB] Carregamento parou em: " .. name)
+        if clip then pcall(clip, logBuffer) end
     end
 
     return ok
@@ -8159,7 +8165,7 @@ stage("8d Desvio do boss", function()
     connect(player.CharacterAdded, function(c) task.spawn(watchChar, c) end)
 
     connect(Workspace.DescendantAdded, function(obj)
-        if D.on then pcall(onAdded, obj) end
+        if D.on and (CFG.Boss.on or D.manual) and D.count < 200 then pcall(onAdded, obj) end
     end)
     connect(RunService.Heartbeat, function(dt)
         local ok, err = pcall(D.step, dt)
@@ -8240,33 +8246,41 @@ stage("8e Weather", function()
     end
 
     -- todos os lugares que parecem guardar o clima: {caminho, valor}
-    function W.candidates()
-        local list = {}
-        for _, root in ipairs(roots()) do
-            pcall(function()
-                for k, v in pairs(root:GetAttributes()) do
-                    if isKey(k) then table.insert(list, {root:GetFullName() .. " @" .. k, tostring(v)}) end
-                end
-            end)
-            local n = 0
-            for _, d in ipairs(root:GetDescendants()) do
-                n += 1
-                if n > 6000 then break end
-                if d:IsA("ValueBase") and (isKey(d.Name) or isKey(d.Parent and d.Parent.Name or "")) then
-                    table.insert(list, {d:GetFullName(), tostring(d.Value)})
-                end
-                if d:IsA("Folder") or d:IsA("Configuration") then
-                    pcall(function()
-                        for k, v in pairs(d:GetAttributes()) do
-                            if isKey(k) then table.insert(list, {d:GetFullName() .. " @" .. k, tostring(v)}) end
-                        end
-                    end)
-                end
+    -- (leve: Workspace so ate 2 niveis; Lighting e ReplicatedStorage limitados; cache de 4s)
+    local function scanInto(list, inst, depth, budget)
+        if budget.n <= 0 then return end
+        pcall(function()
+            for k, v in pairs(inst:GetAttributes()) do
+                if isKey(k) then table.insert(list, {inst:GetFullName() .. " @" .. k, tostring(v)}) end
+            end
+        end)
+        if depth <= 0 then return end
+        for _, d in ipairs(inst:GetChildren()) do
+            budget.n -= 1
+            if budget.n <= 0 then return end
+            if d:IsA("ValueBase") and (isKey(d.Name) or isKey(inst.Name)) then
+                table.insert(list, {d:GetFullName(), tostring(d.Value)})
+            end
+            if not d:IsA("BasePart") and not d:IsA("Model") then
+                scanInto(list, d, depth - 1, budget)
+            elseif isKey(d.Name) then
+                scanInto(list, d, 1, budget)
             end
         end
+    end
+
+    function W.candidates()
+        if W.cache and os.clock() - W.cacheAt < 4 then
+            return W.cache
+        end
+        local list = {}
+        scanInto(list, Workspace, 2, {n = 3000})
+        scanInto(list, game:GetService("Lighting"), 4, {n = 1500})
+        scanInto(list, game:GetService("ReplicatedStorage"), 4, {n = 4000})
         if W.lastEvent then
             table.insert(list, {"evento " .. tostring(W.lastEventFrom), W.lastEvent})
         end
+        W.cache, W.cacheAt = list, os.clock()
         return list
     end
 
@@ -8453,12 +8467,13 @@ stage("8e Weather", function()
 
     -- painel do clima atual
     task.spawn(function()
+        task.wait(10) -- deixa o jogo terminar de carregar
         while not unloaded do
             if W.nowLabel then
                 local cur, where = W.current()
                 W.nowLabel.Text = "Clima: " .. (cur or "não detectado") .. (where and ("\n(" .. where .. ")") or "")
             end
-            task.wait(2)
+            task.wait(6)
         end
     end)
 
