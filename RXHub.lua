@@ -38,7 +38,7 @@ end
 local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
-CFG.VERSION = "v18.12-2010" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-2030" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.7           -- pausa entre etapas do carregamento (maior = mais leve)
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -1456,6 +1456,23 @@ local function isAlive(obj)
     if not obj.Parent or not obj:IsDescendantOf(Workspace) then
         return false
     end
+    -- o servidor ja avisou que morreu (o corpo fica no chao)
+    if Move.dead and Move.dead[obj] then
+        return false
+    end
+    -- corpo novo no lugar onde um mob acabou de morrer
+    if Move.deathSpots and #Move.deathSpots > 0 then
+        local p
+        pcall(function() p = obj:IsA("Model") and obj:GetPivot().Position or obj.Position end)
+        if p then
+            local now = os.clock()
+            for _, spot in ipairs(Move.deathSpots) do
+                if now - spot.t < 20 and (spot.pos - p).Magnitude < 4 and obj.Name == spot.name then
+                    return false
+                end
+            end
+        end
+    end
 
     for _, body in ipairs(mobBodies(obj)) do
         if deadByStats(body) then
@@ -1987,6 +2004,60 @@ local function dropTarget(reason, ignoreSeconds)
 end
 
 local lastRetarget = 0
+
+-- MOB MORTO: o esqueleto deixa o corpo (mesh) no chao, e parecia vivo.
+-- O servidor avisa quando mata: DamageDealt(posicao, dano, matou, critico) e
+-- WorldSound("...Death"). O mob mais perto desse ponto e marcado como morto na hora.
+Move.dead = setmetatable({}, {__mode = "k"})
+function Move.markDeadNear(pos, why)
+    if typeof(pos) ~= "Vector3" then
+        pos = currentTarget and getMobPos(currentTarget)
+        if not pos then return end
+    end
+    local best, bestD
+    local function check(obj)
+        if obj and obj.Parent and not Move.dead[obj] then
+            local p = getMobPos(obj)
+            if p then
+                local d = (p - pos).Magnitude
+                if d < 12 and (not bestD or d < bestD) then best, bestD = obj, d end
+            end
+        end
+    end
+    check(currentTarget)
+    for obj in pairs(mobs) do check(obj) end
+    if not best then return end
+    Move.dead[best] = os.clock()
+    ignoreMob(best, 120)
+    Move.deathSpots = Move.deathSpots or {}
+    local bp = getMobPos(best)
+    if bp then
+        table.insert(Move.deathSpots, {pos = bp, t = os.clock(), name = best.Name})
+        while #Move.deathSpots > 20 do table.remove(Move.deathSpots, 1) end
+    end
+    if best == currentTarget then
+        dropTarget("morreu (" .. why .. ")", 120)
+    end
+end
+
+function Move.listenKills()
+    local folder = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 10)
+    if not folder then return end
+    local dmg = folder:FindFirstChild("DamageDealt")
+    if dmg then
+        connect(dmg.OnClientEvent, function(pos, amount, killed)
+            if killed == true then pcall(Move.markDeadNear, pos, "golpe final") end
+        end)
+    end
+    local snd = folder:FindFirstChild("WorldSound")
+    if snd then
+        connect(snd.OnClientEvent, function(name, pos)
+            if type(name) == "string" and name:find("Death", 1, true) then
+                pcall(Move.markDeadNear, pos, "som de morte")
+            end
+        end)
+    end
+end
 
 local function inRange(d)
     return CFG.SEARCH_RANGE <= 0 or d <= CFG.SEARCH_RANGE
@@ -4132,11 +4203,8 @@ Move.dodge = {active = false, track = {}, near = {}, lastNear = 0, holdUntil = 0
 
 CFG.DODGE_LOOKAHEAD = 0.4       -- segundos de previsao da posicao do slime
 CFG.DODGE_MARGIN = 3            -- folga extra alem da distancia segura antes de parar de recuar
-CFG.DODGE_MODE = "pulo"         -- "pulo" (pula para tras) ou "correr" (corre para tras)
+CFG.DODGE_MODE = "correr"       -- recuo: corre para tras
 CFG.DODGE_RUN = 30              -- velocidade minima ao recuar (studs/s), independente do WalkSpeed
-CFG.DASH_SPEED = 55             -- forca do pulo para tras
-CFG.DASH_UP = 24                -- altura do pulo para tras
-CFG.DASH_COOLDOWN = 0.45        -- tempo minimo entre pulos/passos
 CFG.DODGE_MAX_STEP = 1.5        -- diferenca de altura maxima do chao no recuo (o slime precisa conseguir seguir)
 CFG.ALWAYS_SWING = true         -- golpeia o alvo sempre, mesmo achando que esta fora do alcance
 CFG.DODGE_SCAN = 40             -- slimes ate essa distancia contam como ameaca
@@ -4281,7 +4349,7 @@ function Move.dodgeStep()
     local magicNow = weaponMode == "scepter"
     local keep, range = Move.combatRanges(magicNow)
     -- recua no maximo ate a beirada do alcance (para continuar acertando)
-    local extra = CFG.DODGE_MODE == "correr" and 2.5 or 0
+    local extra = 2.5
     local releaseGap = math.max(math.min(keep + CFG.DODGE_MARGIN + extra, range - 0.5), keep)
     local lookahead = CFG.DODGE_LOOKAHEAD
     pcall(function()
@@ -4335,7 +4403,7 @@ function Move.dodgeStep()
 
     if danger then
         -- correr: recua pelo menos 0.6s de cada vez
-        D.holdUntil = now + math.max(CFG.DODGE_TIME, CFG.DODGE_MODE == "correr" and 0.6 or 0)
+        D.holdUntil = now + math.max(CFG.DODGE_TIME, 0.6)
     end
 
     if danger or now < D.holdUntil then
@@ -4371,23 +4439,12 @@ function Move.dodgeStep()
         humanoid:MoveTo(myPos + dir * 12)
         setSprint(autoSprint)
 
+        -- corre para tras: acelera rapido ate a velocidade de recuo (sem tranco seco)
         local vel = root.AssemblyLinearVelocity
-        local onGround = humanoid.FloorMaterial ~= Enum.Material.Air
-        local canDash = now - (D.lastDash or 0) > CFG.DASH_COOLDOWN
-
-        if CFG.DODGE_MODE == "pulo" and canDash and danger and onGround and farOk then
-            -- pula para tras com forca
-            D.lastDash = now
-            humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-            root.AssemblyLinearVelocity = dir * CFG.DASH_SPEED + Vector3.new(0, CFG.DASH_UP, 0)
-        else
-            -- corre para tras: acelera rapido ate a velocidade de recuo (sem tranco seco)
-            local h = Move.flat(vel)
-            if h:Dot(dir) < CFG.DODGE_RUN then
-                local want = dir * CFG.DODGE_RUN
-                local blend = h:Lerp(want, CFG.DODGE_MODE == "correr" and 0.6 or 0.3)
-                root.AssemblyLinearVelocity = Vector3.new(blend.X, vel.Y, blend.Z)
-            end
+        local h = Move.flat(vel)
+        if h:Dot(dir) < CFG.DODGE_RUN then
+            local blend = h:Lerp(dir * CFG.DODGE_RUN, 0.6)
+            root.AssemblyLinearVelocity = Vector3.new(blend.X, vel.Y, blend.Z)
         end
 
         -- continua de frente para o alvo para conseguir bater
@@ -6650,31 +6707,10 @@ stage("6/9 Abas", function()
             if n and n >= 0.5 and n <= 30 then CFG.DODGE_SPEED = n end
             box.Text = tostring(CFG.DODGE_SPEED)
         end)
-        if CFG.DODGE_MODE ~= "pulo" and CFG.DODGE_MODE ~= "correr" then CFG.DODGE_MODE = "correr" end
-        local modeLabels = {
-            pulo = "Recuo: PULO PARA TRÁS (clique para trocar)",
-            correr = "Recuo: CORRER PARA TRÁS (clique para trocar)",
-        }
-        local modeNext = {pulo = "correr", correr = "pulo"}
-        local modeButton
-        modeButton = makeButton(page, modeLabels[CFG.DODGE_MODE], nil, function()
-            CFG.DODGE_MODE = modeNext[CFG.DODGE_MODE]
-            modeButton.Text = modeLabels[CFG.DODGE_MODE]
-        end)
         makeInput(page, "Velocidade do recuo", CFG.DODGE_RUN, function(text, box)
             local n = tonumber(text)
             if n and n >= 10 and n <= 200 then CFG.DODGE_RUN = n end
             box.Text = tostring(CFG.DODGE_RUN)
-        end)
-        makeInput(page, "Força do pulo para trás", CFG.DASH_SPEED, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 10 and n <= 300 then CFG.DASH_SPEED = n end
-            box.Text = tostring(CFG.DASH_SPEED)
-        end)
-        makeInput(page, "Altura do pulo", CFG.DASH_UP, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0 and n <= 150 then CFG.DASH_UP = n end
-            box.Text = tostring(CFG.DASH_UP)
         end)
         makeInput(page, "Previsão (s)", CFG.DODGE_LOOKAHEAD, function(text, box)
             local n = tonumber(text)
@@ -7554,6 +7590,7 @@ stage("8/9 Sistema de Farm", function()
         VIM = game:GetService("VirtualInputManager")
     end)
     pcall(Equip.listen)
+    pcall(Move.listenKills)
     pcall(Console.listenAll)
 
     log("   clique: VIM=" .. tostring(VIM ~= nil)
