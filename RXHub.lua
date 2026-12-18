@@ -4,6 +4,34 @@
 -- se o jogo fechar, cole (Ctrl+V) no Bloco de Notas para ver onde parou.
 -- Teclas: H hitboxes | N nomes | G auto mob | J arvores | M menu | F6 descarregar
 
+-- ===== ESPERA O JOGO CARREGAR (evita crash ao entrar/trocar de servidor) =====
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+do
+    local P = game:GetService("Players")
+    local t0 = os.clock()
+    while os.clock() - t0 < 45 do
+        local lp = P.LocalPlayer
+        local char = lp and lp.Character
+        if char and char:FindFirstChild("HumanoidRootPart") and lp:FindFirstChildOfClass("PlayerGui")
+            and workspace.CurrentCamera then
+            break
+        end
+        task.wait(0.5)
+    end
+end
+-- autoexec + fila do teleporte ao mesmo tempo: so a primeira execucao continua
+do
+    local ok, g = pcall(function() return getgenv and getgenv() end)
+    if ok and type(g) == "table" then
+        if g.RXHUB_BOOT and os.clock() - g.RXHUB_BOOT < 30 then
+            return
+        end
+        g.RXHUB_BOOT = os.clock()
+    end
+end
+
 ----------------------------------------------------------------
 -- CONFIGURACOES
 ----------------------------------------------------------------
@@ -38,12 +66,14 @@ CFG.Boss = {on = false, status = nil,
             minionsFirst = true, minionRange = 80},
     }}
 -- auto executar de novo ao trocar de servidor (queue_on_teleport)
-CFG.AutoExec = {on = true, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", file = "RXHub_autoexec.json", queued = false}
+CFG.AutoExec = {on = true, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", file = "RXHub_autoexec.json", queued = false,
+    delay = 8}
 pcall(function()
     if isfile and readfile and isfile(CFG.AutoExec.file) then
         local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.AutoExec.file))
         if type(d) == "table" then
             CFG.AutoExec.on = d.on ~= false
+            CFG.AutoExec.delay = tonumber(d.delay) or CFG.AutoExec.delay
             if type(d.url) == "string" and d.url ~= "" and not d.url:find("73eTVcwT", 1, true) then
                 CFG.AutoExec.url = d.url
             end
@@ -54,26 +84,44 @@ function CFG.AutoExec.save()
     if not writefile then return end
     pcall(function()
         writefile(CFG.AutoExec.file, game:GetService("HttpService"):JSONEncode(
-            {on = CFG.AutoExec.on, url = CFG.AutoExec.url}))
+            {on = CFG.AutoExec.on, url = CFG.AutoExec.url, delay = CFG.AutoExec.delay}))
     end)
 end
 function CFG.AutoExec.queueFn()
     return queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
         or (fluxus and fluxus.queue_on_teleport)
 end
--- codigo que roda no servidor novo: o link (raw) ou o RXHub.lua da pasta workspace
+-- codigo que roda no servidor novo: espera o jogo, o personagem e mais X segundos,
+-- depois baixa o hub (link raw) ou le o RXHub.lua; tudo protegido com pcall
 function CFG.AutoExec.code()
     local A = CFG.AutoExec
     local url = A.url ~= "" and A.url or (CFG.Weather and CFG.Weather.url) or ""
-    local load
+    local src
     if url:match("^https?://") then
-        load = string.format('loadstring(game:HttpGet(%q .. "?t=" .. tostring(tick())))()', url)
+        src = string.format('local ok, s = pcall(function() return game:HttpGet(%q .. "?t=" .. tostring(tick())) end)', url)
     elseif isfile and isfile("RXHub.lua") then
-        load = 'loadstring(readfile("RXHub.lua"))()'
+        src = 'local ok, s = pcall(readfile, "RXHub.lua")'
     end
-    if not load then return nil end
-    return "if not game:IsLoaded() then game.Loaded:Wait() end task.wait(1) " .. load
+    if not src then return nil end
+    return table.concat({
+        "task.spawn(function()",
+        " if not game:IsLoaded() then game.Loaded:Wait() end",
+        " local P = game:GetService('Players')",
+        " local t0 = os.clock()",
+        " repeat task.wait(0.5)",
+        "  local lp = P.LocalPlayer",
+        "  local c = lp and lp.Character",
+        " until (c and c:FindFirstChild('HumanoidRootPart') and lp:FindFirstChildOfClass('PlayerGui')) or os.clock() - t0 > 60",
+        " task.wait(" .. tostring(A.delay) .. ")",
+        " " .. src,
+        " if ok and type(s) == 'string' then",
+        "  local f, e = loadstring(s)",
+        "  if f then pcall(f) else warn('[RX HUB] erro: ' .. tostring(e)) end",
+        " else warn('[RX HUB] nao baixou o script') end",
+        "end)",
+    }, "\n")
 end
+
 -- coloca o script na fila do proximo servidor (uma vez so)
 function CFG.AutoExec.queue(force)
     local A = CFG.AutoExec
@@ -7057,6 +7105,12 @@ stage("6/9 Abas", function()
         makeInput(page, "Link do loadstring (raw)", A.url, function(text, box)
             A.url = text
             box.Text = text
+            A.save()
+        end)
+        makeInput(page, "Esperar depois de carregar (s)", A.delay, function(text, box)
+            local n = tonumber(text)
+            if n and n >= 0 and n <= 60 then A.delay = n end
+            box.Text = tostring(A.delay)
             A.save()
         end)
         local hasQ = A.queueFn() ~= nil
