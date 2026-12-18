@@ -20,14 +20,15 @@ do
         task.wait(0.5)
     end
 end
--- autoexec + fila do teleporte ao mesmo tempo: so a primeira execucao continua
+-- autoexec + fila do teleporte ao mesmo tempo: so a primeira execucao continua.
+-- (olha a tela deste servidor; o tempo guardado no executor passava de um servidor
+-- para o outro e impedia o hub de rodar no servidor novo)
 do
-    local ok, g = pcall(function() return getgenv and getgenv() end)
-    if ok and type(g) == "table" then
-        if g.RXHUB_BOOT and os.clock() - g.RXHUB_BOOT < 30 then
-            return
-        end
-        g.RXHUB_BOOT = os.clock()
+    local pg = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local old = pg and pg:FindFirstChild("WorkspaceHubGradual")
+    local started = old and old:GetAttribute("startedAt")
+    if old and old:GetAttribute("jobId") == game.JobId and started and os.clock() - started < 20 then
+        return
     end
 end
 
@@ -37,8 +38,7 @@ end
 local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
-CFG.WEBHOOK_URL = "" -- cole aqui o link do webhook do Discord: "https://discord.com/api/webhooks/..."
-CFG.VERSION = "v18.12-1455" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-1935" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -96,7 +96,7 @@ end
 -- depois baixa o hub (link raw) ou le o RXHub.lua; tudo protegido com pcall
 function CFG.AutoExec.code()
     local A = CFG.AutoExec
-    local url = A.url ~= "" and A.url or (CFG.Weather and CFG.Weather.url) or ""
+    local url = A.url or ""
     local src
     if url:match("^https?://") then
         src = string.format('local ok, s = pcall(function() return game:HttpGet(%q .. "?t=" .. tostring(tick())) end)', url)
@@ -135,38 +135,6 @@ function CFG.AutoExec.queue(force)
     return ok
 end
 
--- webhook (Discord) + entrar em servidor pelo JobId
-CFG.Hook = {url = CFG.WEBHOOK_URL, onFound = true, onEach = false, mention = false, found = {},
-    file = "RXHub_webhook.json"}
-pcall(function()
-    if isfile and readfile and isfile(CFG.Hook.file) then
-        local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.Hook.file))
-        if type(d) == "table" then
-            local H = CFG.Hook
-            H.onFound = d.onFound ~= false
-            H.onEach = d.onEach == true
-            H.mention = d.mention == true
-            H.found = type(d.found) == "table" and d.found or {}
-        end
-    end
-end)
--- clima: procura servidor com o clima escolhido (estado salvo para continuar depois do teleporte)
-CFG.Weather = {target = "Aurora", hunting = false, waitTime = 10, url = CFG.LOADSTRING_URL, keepGoing = false, visited = {}, history = {},
-    file = "RXHub_weather.json"}
-pcall(function()
-    if isfile and readfile and isfile(CFG.Weather.file) then
-        local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.Weather.file))
-        if type(d) == "table" then
-            local W = CFG.Weather
-            W.target = type(d.target) == "string" and d.target or W.target
-            W.hunting = d.hunting == true
-            W.waitTime = tonumber(d.waitTime) or W.waitTime
-            W.keepGoing = d.keepGoing == true
-            W.visited = type(d.visited) == "table" and d.visited or {}
-            W.history = type(d.history) == "table" and d.history or {}
-        end
-    end
-end)
 -- desvio dos ataques do boss (aprende sozinho; salvo em RXHub_boss_aprendizado.json)
 CFG.BDodge = {on = true, manual = false, jump = true, file = "RXHub_boss_aprendizado.json",
     margin = 3, lead = 0.8, watchRadius = 120, dodgeDist = 12, dodgeTime = 0.45,
@@ -1112,7 +1080,7 @@ local function selectTab(name)
 end
 
 -- ordem das abas e titulos das categorias na barra lateral
-CFG.TAB_ORDER = {["AUTO MOB"] = 2, ["AUTO BOSS"] = 3, FARM = 4, PLAYER = 5, WEATHER = 6, WEBHOOK = 7, ["FPS BOOST"] = 8, CONFIG = 9, ESP = 21, BUSCA = 22, CONSOLE = 23}
+CFG.TAB_ORDER = {["AUTO MOB"] = 2, ["AUTO BOSS"] = 3, FARM = 4, PLAYER = 5, ["FPS BOOST"] = 6, CONFIG = 7, ESP = 21, BUSCA = 22, CONSOLE = 23}
 
 local function makeTabHeader(text, order)
     local label = Instance.new("TextLabel")
@@ -5459,10 +5427,251 @@ end
 
 -- objetos novos (o jogo carrega o mapa aos poucos) recebem as opcoes ligadas
 function Boost.onAdded(d)
+    if Boost.lod and Boost.lodActive and Boost.lodActive() and d:IsA("BasePart") then
+        pcall(Boost.lodTrack, d)
+    end
     for key, on in pairs(Boost.on) do
         if on and Boost.APPLY[key] then
             pcall(Boost.APPLY[key], d)
         end
+    end
+end
+
+
+----------------------------------------------------------------
+-- FPS BOOST AVANCADO (LOD): distancia de renderizacao, objetos de longe em caixa
+-- (bem menos triangulos), efeitos bloqueados e terreno de longe liso.
+-- Tudo so no seu cliente: o jogo continua igual (colisao, hitbox, mobs).
+----------------------------------------------------------------
+Boost.lod = {
+    renderOn = false, renderDist = 400,   -- nao desenha pecas mais longe que isso
+    polyOn = false, polyDist = 150,       -- mais longe que isso: malha vira caixa simples
+    parts = {}, index = {},               -- pecas acompanhadas
+    proxies = setmetatable({}, {__mode = "k"}), -- [peca original] = caixa
+    hidden = setmetatable({}, {__mode = "k"}),  -- [peca] = true (escondida por nos)
+    folder = nil, proxyCount = 0, MAX_PROXIES = 4000,
+}
+
+-- peca que pode ser escondida/trocada: parada, fora de personagens/mobs e fora do hub
+local function lodCandidate(p)
+    if not p:IsA("BasePart") or p:IsA("Terrain") then return false end
+    if gui and p:IsDescendantOf(gui) then return false end
+    if routeFolder and p:IsDescendantOf(routeFolder) then return false end
+    if Boost.lod.folder and p:IsDescendantOf(Boost.lod.folder) then return false end
+    local m = p:FindFirstAncestorOfClass("Model")
+    while m do
+        if m:FindFirstChildOfClass("Humanoid") then return false end -- personagem/mob
+        m = m.Parent and m.Parent:FindFirstAncestorOfClass("Model") or nil
+    end
+    return true
+end
+
+-- malha pesada: MeshPart, Union, ou peca com SpecialMesh
+local function isMeshy(p)
+    return p:IsA("MeshPart") or p:IsA("UnionOperation") or p:FindFirstChildOfClass("SpecialMesh") ~= nil
+end
+
+function Boost.lodTrack(p)
+    local L = Boost.lod
+    if L.index[p] or not lodCandidate(p) then return end
+    L.index[p] = true
+    table.insert(L.parts, p)
+end
+
+local function setHidden(p, hide)
+    local L = Boost.lod
+    if hide then
+        if not L.hidden[p] then
+            L.hidden[p] = true
+            pcall(function() p.LocalTransparencyModifier = 1 end)
+        end
+    elseif L.hidden[p] then
+        L.hidden[p] = nil
+        pcall(function() p.LocalTransparencyModifier = 0 end)
+    end
+end
+
+-- caixa simples no lugar da malha (12 triangulos)
+local function proxyFor(p)
+    local L = Boost.lod
+    local box = L.proxies[p]
+    if box and box.Parent then return box end
+    if L.proxyCount >= L.MAX_PROXIES then return nil end
+    if not L.folder or not L.folder.Parent then
+        L.folder = Instance.new("Folder")
+        L.folder.Name = "RXLowPoly"
+        L.folder.Parent = Workspace.CurrentCamera -- so voce ve
+    end
+    box = Instance.new("Part")
+    box.Anchored = true
+    box.CanCollide, box.CanQuery, box.CanTouch = false, false, false
+    box.CastShadow = false
+    box.Material = Enum.Material.SmoothPlastic
+    box.TopSurface, box.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+    box.Size = p.Size
+    box.CFrame = p.CFrame
+    box.Color = p.Color
+    box.Transparency = 1
+    box.Parent = L.folder
+    L.proxies[p] = box
+    L.proxyCount += 1
+    return box
+end
+
+local function setProxy(p, show)
+    local L = Boost.lod
+    local box = show and proxyFor(p) or L.proxies[p]
+    if not box then return show == false end
+    if show then
+        if box.CFrame ~= p.CFrame then box.CFrame = p.CFrame end
+        box.Transparency = p.Transparency
+    else
+        box.Transparency = 1
+    end
+    return true
+end
+
+-- decide cada peca pela distancia ate a camera
+local function lodUpdate(p, camPos)
+    local L = Boost.lod
+    local d = (p.Position - camPos).Magnitude - p.Size.Magnitude / 2
+    if L.renderOn and d > L.renderDist then
+        setHidden(p, true)
+        setProxy(p, false)
+    elseif L.polyOn and d > L.polyDist and isMeshy(p) and p.Transparency < 0.95 then
+        if setProxy(p, true) then
+            setHidden(p, true)
+        else
+            setHidden(p, false)
+        end
+    else
+        setHidden(p, false)
+        setProxy(p, false)
+    end
+end
+
+-- volta tudo ao normal
+function Boost.lodReset()
+    local L = Boost.lod
+    for p in pairs(L.hidden) do
+        pcall(function() p.LocalTransparencyModifier = 0 end)
+    end
+    L.hidden = setmetatable({}, {__mode = "k"})
+    if L.folder then pcall(function() L.folder:Destroy() end) end
+    L.folder = nil
+    L.proxies = setmetatable({}, {__mode = "k"})
+    L.proxyCount = 0
+end
+
+function Boost.lodActive()
+    return Boost.lod.renderOn or Boost.lod.polyOn
+end
+
+-- comeca: junta as pecas do mapa aos poucos e roda o laco que atualiza por distancia
+function Boost.lodStart()
+    local L = Boost.lod
+    if L.running then return end
+    L.running = true
+    task.spawn(function()
+        local all = Workspace:GetDescendants()
+        for i, d in ipairs(all) do
+            if not Boost.lodActive() or unloaded then break end
+            if d:IsA("BasePart") then pcall(Boost.lodTrack, d) end
+            if i % 2500 == 0 then task.wait() end
+        end
+    end)
+    task.spawn(function()
+        local i = 1
+        while Boost.lodActive() and not unloaded do
+            local cam = Workspace.CurrentCamera
+            local camPos = cam and cam.CFrame.Position
+            if camPos then
+                -- ate 1500 pecas por vez, depois uma pausa curta (nao trava)
+                local n = 0
+                while n < 1500 and #L.parts > 0 do
+                    if i > #L.parts then i = 1 break end
+                    local p = L.parts[i]
+                    if p and p.Parent then
+                        pcall(lodUpdate, p, camPos)
+                        i += 1
+                    else
+                        -- peca sumiu: tira da lista (troca pela ultima)
+                        L.index[p or 0] = nil
+                        L.parts[i] = L.parts[#L.parts]
+                        L.parts[#L.parts] = nil
+                    end
+                    n += 1
+                end
+            end
+            task.wait(0.1)
+        end
+        L.running = false
+        if not Boost.lodActive() then Boost.lodReset() end
+    end)
+end
+
+function Boost.setRenderDistance(on)
+    Boost.lod.renderOn = on
+    if on then Boost.lodStart() elseif not Boost.lodActive() then Boost.lodReset() end
+end
+function Boost.setLowPoly(on)
+    Boost.lod.polyOn = on
+    if on then Boost.lodStart() elseif not Boost.lodActive() then Boost.lodReset() end
+end
+
+-- BLOQUEAR EFEITOS: particulas, rastros, raios, explosoes, destaques e efeitos de tela
+Boost.FX_CLASSES = {"ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles", "Explosion",
+    "Highlight", "BloomEffect", "BlurEffect", "ColorCorrectionEffect", "SunRaysEffect", "DepthOfFieldEffect"}
+Boost.APPLY.efeitos = function(d)
+    if isClass(d, Boost.FX_CLASSES) then
+        if d:IsA("Explosion") then
+            Boost.set(d, "Visible", false)
+        else
+            Boost.set(d, "Enabled", false)
+        end
+    end
+end
+Boost.PROPS.efeitos = {"Enabled", "Visible"}
+Boost.FILTER.efeitos = function(o) return isClass(o, Boost.FX_CLASSES) end
+
+function Boost.blockEffects(v)
+    Boost.toggleWorld("efeitos", v)
+    -- efeitos que ficam na camera e no Lighting tambem
+    for _, root in ipairs({Workspace.CurrentCamera, game:GetService("Lighting")}) do
+        if root then
+            for _, d in ipairs(root:GetDescendants()) do
+                if v then pcall(Boost.APPLY.efeitos, d) end
+            end
+        end
+    end
+    if not v then
+        Boost.restore(Boost.PROPS.efeitos, Boost.FILTER.efeitos)
+    end
+end
+
+-- TERRENO DE LONGE LISO ("massinha"): neblina da cor do ceu na distancia de renderizacao,
+-- materiais antigos/simples e sem decoracao. O terreno longe vira cor lisa.
+function Boost.smoothFar(v)
+    local L = game:GetService("Lighting")
+    if v then
+        local far = Boost.lod.renderDist
+        Boost.set(L, "FogStart", far * 0.55)
+        Boost.set(L, "FogEnd", far)
+        Boost.set(L, "FogColor", Color3.fromRGB(150, 175, 200))
+        local T = Workspace:FindFirstChildOfClass("Terrain")
+        if T then Boost.set(T, "Decoration", false) end
+        pcall(function()
+            local MS = game:GetService("MaterialService")
+            Boost.set(MS, "Use2022Materials", false)
+        end)
+    else
+        Boost.restore({"FogStart", "FogEnd", "FogColor"}, function(o) return o == L end)
+        local T = Workspace:FindFirstChildOfClass("Terrain")
+        if T then Boost.restore({"Decoration"}, function(o) return o == T end) end
+        pcall(function()
+            local MS = game:GetService("MaterialService")
+            Boost.restore({"Use2022Materials"}, function(o) return o == MS end)
+        end)
     end
 end
 
@@ -5532,6 +5741,9 @@ local function unload()
             Boost.on[key] = false
             Boost.restore(Boost.PROPS[key], Boost.FILTER[key])
         end
+        Boost.lod.renderOn, Boost.lod.polyOn = false, false
+        pcall(Boost.lodReset)
+        pcall(Boost.smoothFar, false)
         Boost.lighting(false)
         Boost.terrain(false)
         Boost.quality(false)
@@ -5592,6 +5804,8 @@ stage("3/9 Tela (ScreenGui)", function()
     gui = Instance.new("ScreenGui")
     gui.Name = "WorkspaceHubGradual"
     gui.ResetOnSpawn = false
+    gui:SetAttribute("jobId", game.JobId)
+    gui:SetAttribute("startedAt", os.clock())
 
     -- PlayerGui e o lugar mais seguro no Xeno (CoreGui pode fechar o jogo)
     local playerGui = player:WaitForChild("PlayerGui", 10)
@@ -6616,143 +6830,6 @@ stage("6/9 Abas", function()
         Tree.statusLabel = makeInfo(page, "Auto farm desligado", "status")
     end)
 
-    makePage("WEATHER", function(page)
-        local W = CFG.Weather
-        makeSection(page, "CLIMA ATUAL")
-        W.nowLabel = makeInfo(page, "Clima: detectando...", "status")
-        makeButton(page, "DETECTAR CLIMA (RELATÓRIO)", COLORS.accent, function()
-            local text = W.report and W.report() or ""
-            W.reportLabel.Text = text
-            if setclipboard then pcall(setclipboard, text) end
-        end)
-        W.reportLabel = makeInfo(page, "Clique em DETECTAR para ver onde o jogo guarda o clima (copia o relatório também).", "info")
-
-        makeSection(page, "PROCURAR SERVIDOR")
-        makeInput(page, "Clima procurado", W.target, function(text, box)
-            if text ~= "" then W.target = text end
-            box.Text = W.target
-            if W.saveState then W.saveState() end
-        end)
-        W.toggle = makeToggle(page, "Procurar servidor com esse clima (troca sozinho)", W.hunting, function(v)
-            W.hunting = v
-            if W.saveState then W.saveState() end
-            if v and W.startHunt then task.spawn(W.startHunt) end
-        end)
-        makeInput(page, "Esperar o clima carregar (s)", W.waitTime, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 3 and n <= 120 then W.waitTime = n end
-            box.Text = tostring(W.waitTime)
-            if W.saveState then W.saveState() end
-        end)
-        makeToggle(page, "Continuar trocando depois de avisar", W.keepGoing, function(v)
-            W.keepGoing = v
-            if W.saveState then W.saveState() end
-        end)
-        makeButton(page, "TROCAR DE SERVIDOR AGORA", nil, function()
-            if W.hop then task.spawn(W.hop, "manual") end
-        end)
-        makeButton(page, "LIMPAR SERVIDORES VISITADOS", COLORS.danger, function()
-            W.visited, W.history = {}, {}
-            if W.saveState then W.saveState() end
-            if W.refreshHistory then W.refreshHistory() end
-        end)
-        W.statusLabel = makeInfo(page, "Procura desligada", "status")
-        W.historyLabel = makeInfo(page, "Servidores checados: nenhum", "info")
-        makeInfo(page, "Como funciona: lê o clima do topo da tela; se não for o procurado, entra num servidor público que ainda não visitou, o script volta sozinho e continua. Achou: avisa no Discord (webhook), na tela e com som; para ali ou continua, conforme a opção acima.")
-    end)
-
-    makePage("WEBHOOK", function(page)
-        local H = CFG.Hook
-        makeSection(page, "WEBHOOK (DISCORD)")
-        makeInfo(page, H.url ~= "" and "Webhook: configurado no script" or
-            "Webhook: sem link. Coloque em CFG.WEBHOOK_URL no começo do script.", H.url ~= "" and "status" or "warn")
-        makeToggle(page, "Enviar quando achar o clima procurado", H.onFound, function(v)
-            H.onFound = v
-            if H.save then H.save() end
-        end)
-        makeToggle(page, "Enviar também cada servidor checado", H.onEach, function(v)
-            H.onEach = v
-            if H.save then H.save() end
-        end)
-        makeToggle(page, "Marcar @everyone", H.mention, function(v)
-            H.mention = v
-            if H.save then H.save() end
-        end)
-        makeButton(page, "TESTAR WEBHOOK (ESTE SERVIDOR)", COLORS.accent, function()
-            local W = CFG.Weather
-            local cur = W.current and W.current() or "?"
-            if H.send then task.spawn(H.send, "Teste - servidor atual", 0xFEE75C, cur) end
-        end)
-        makeButton(page, "COPIAR CÓDIGO DESTE SERVIDOR", nil, function()
-            if setclipboard and H.joinCode then pcall(setclipboard, H.joinCode()) end
-        end)
-        H.status = makeInfo(page, "Webhook: " .. (H.url ~= "" and "configurado" or "sem link"), "status")
-
-        makeSection(page, "ENTRAR EM SERVIDOR")
-        local box = makeInput(page, "JobId, código ou link", "", function() end)
-        box.PlaceholderText = "cole aqui"
-        makeButton(page, "ENTRAR NO SERVIDOR", COLORS.on, function()
-            if H.join then H.join(box.Text) end
-        end)
-        makeButton(page, "COLAR DA ÁREA DE TRANSFERÊNCIA E ENTRAR", nil, function()
-            local ok, text = pcall(function() return getclipboard and getclipboard() end)
-            if ok and type(text) == "string" and text ~= "" then
-                box.Text = text
-                if H.join then H.join(text) end
-            elseif H.status then
-                H.status.Text = "O executor não deixa ler a área de transferência: cole no campo acima"
-            end
-        end)
-        makeInfo(page, "Aceita só o JobId, o código inteiro do webhook (TeleportToPlaceInstance(...)) ou o link do navegador. O hub roda de novo sozinho no servidor novo.")
-
-        makeSection(page, "SERVIDORES ENCONTRADOS")
-        local list = Instance.new("Frame")
-        list.Size = UDim2.new(1, 0, 0, 0)
-        list.AutomaticSize = Enum.AutomaticSize.Y
-        list.BackgroundTransparency = 1
-        list.LayoutOrder = nextOrder(page)
-        local l = Instance.new("UIListLayout")
-        l.SortOrder = Enum.SortOrder.LayoutOrder
-        l.Padding = UDim.new(0, 4)
-        l.Parent = list
-        list.Parent = page
-        function H.refreshList()
-            for _, c in ipairs(list:GetChildren()) do
-                if c:IsA("GuiObject") then c:Destroy() end
-            end
-            if #H.found == 0 then
-                local e = Instance.new("TextLabel")
-                e.Size = UDim2.new(1, 0, 0, 22)
-                e.BackgroundTransparency = 1
-                e.Text = "Nenhum ainda (a aba WEATHER preenche quando achar)"
-                e.TextColor3 = COLORS.sub
-                e.Font = Enum.Font.Gotham
-                e.TextSize = 11
-                e.Parent = list
-                return
-            end
-            for i = #H.found, 1, -1 do
-                local f = H.found[i]
-                local b = Instance.new("TextButton")
-                b.Size = UDim2.new(1, 0, 0, 30)
-                b.BackgroundColor3 = COLORS.item
-                b.AutoButtonColor = true
-                b.TextColor3 = COLORS.text
-                b.Font = Enum.Font.GothamMedium
-                b.TextSize = 11
-                b.TextXAlignment = Enum.TextXAlignment.Left
-                b.Text = string.format("   %s  •  %s  •  %s   [ENTRAR]", f.t or "", tostring(f.weather), (f.job or ""):sub(1, 8))
-                b.LayoutOrder = #H.found - i
-                corner(b, 6)
-                b.Parent = list
-                connect(b.MouseButton1Click, function()
-                    if H.join then H.join(f.job .. " placeId=" .. tostring(f.place or game.PlaceId)) end
-                end)
-            end
-        end
-        H.refreshList()
-    end)
-
     makePage("FPS BOOST", function(page)
         makeSection(page, "CONTADOR")
         makeToggle(page, "Mostrar FPS na tela", false, function(v)
@@ -6778,6 +6855,29 @@ stage("6/9 Abas", function()
         opt("sombras", "Peças sem sombra", function(v) Boost.toggleWorld("sombras", v) end)
         opt("particulas", "Desligar partículas, fumaça e rastros", function(v) Boost.toggleWorld("particulas", v) end)
         opt("luzes", "Desligar luzes (lâmpadas, tochas)", function(v) Boost.toggleWorld("luzes", v) end)
+
+        makeSection(page, "AVANÇADO (ATÉ 5X MAIS FPS)")
+        opt("distancia", "Não desenhar objetos longe", function(v) Boost.setRenderDistance(v) end)
+        makeInput(page, "Distância de renderização (studs)", Boost.lod.renderDist, function(text, box)
+            local n = tonumber(text)
+            if n and n > 0 then
+                Boost.lod.renderDist = n
+                if toggles.massinha and toggles.massinha.get() then
+                    Boost.smoothFar(false)
+                    Boost.smoothFar(true)
+                end
+            end
+            box.Text = tostring(Boost.lod.renderDist)
+        end)
+        opt("lowpoly", "Objetos de longe com menos triângulos (caixa)", function(v) Boost.setLowPoly(v) end)
+        makeInput(page, "Menos triângulos a partir de (studs)", Boost.lod.polyDist, function(text, box)
+            local n = tonumber(text)
+            if n and n > 0 then Boost.lod.polyDist = n end
+            box.Text = tostring(Boost.lod.polyDist)
+        end)
+        opt("efeitos", "Bloquear todos os efeitos (partículas, brilho, tela)", function(v) Boost.blockEffects(v) end)
+        opt("massinha", "Terreno de longe liso (massinha)", function(v) Boost.smoothFar(v) end)
+        makeInfo(page, "Tudo só no seu cliente: colisão, hitbox e mobs continuam iguais. Personagens e mobs nunca somem. Objetos novos que o jogo carrega já entram nas regras.")
 
         makeSection(page, "EXTREMO")
         opt("tela", "Tela preta (não desenha o 3D, para AFK)", function(v) Boost.render3d(v) end)
@@ -7287,7 +7387,6 @@ stage("6/9 Abas", function()
         B.add("camera", "Câmera seguindo a mira", Move.aim.camToggle, nil)
         B.add("speed", "Speed", Move.speedToggle, nil)
         B.add("mount", "Auto equipar cavalo", Move.mount and Move.mount.toggle, nil)
-        B.add("weather", "Procurar clima (server hop)", CFG.Weather.toggle, nil)
         B.add("hitboxes", "Hitboxes", hitToggle, "H")
         B.add("nomes", "Nomes", nameToggle, "N")
         B.add("menu", "Abrir / fechar menu", nil, "M", function()
@@ -7418,7 +7517,7 @@ stage("8/9 Sistema de Farm", function()
 
     -- slime que aparece/carrega entra na lista na hora, sem esperar a busca
     connect(Workspace.DescendantAdded, function(obj)
-        if next(Boost.on) then
+        if next(Boost.on) or Boost.lodActive() then
             pcall(Boost.onAdded, obj)
         end
         if farmEnabled and (obj:IsA("Model") or obj:IsA("BasePart")) and mobNameOf(obj) then
@@ -8287,332 +8386,6 @@ stage("8d Desvio do boss", function()
     end)
 end)
 
--- ===== WEATHER: le o clima e troca de servidor ate achar o procurado =====
-stage("8e Weather", function()
-    local W = CFG.Weather
-    local Http = game:GetService("HttpService")
-    local TeleportService = game:GetService("TeleportService")
-    W.lastEvent = nil
-    W.lastEventFrom = nil
-
-    function W.saveState()
-        if not writefile then return end
-        pcall(function()
-            writefile(W.file, Http:JSONEncode({
-                hunting = W.hunting, target = W.target, waitTime = W.waitTime, keepGoing = W.keepGoing,
-                visited = W.visited, history = W.history,
-            }))
-        end)
-    end
-
-    local KEYS = {"weather", "clima", "climate"}
-    local function isKey(name)
-        local n = name:lower()
-        for _, k in ipairs(KEYS) do
-            if n:find(k, 1, true) then return true end
-        end
-        return false
-    end
-
-    -- eventos do servidor com "weather" no nome: guarda o ultimo texto recebido
-    pcall(function()
-        for _, r in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
-            if r:IsA("RemoteEvent") and isKey(r.Name) then
-                connect(r.OnClientEvent, function(...)
-                    for _, a in ipairs({...}) do
-                        if type(a) == "string" then
-                            W.lastEvent, W.lastEventFrom = a, r.Name
-                            break
-                        elseif type(a) == "table" then
-                            for k, v in pairs(a) do
-                                if type(v) == "string" and (isKey(tostring(k)) or k == "Name" or k == "name") then
-                                    W.lastEvent, W.lastEventFrom = v, r.Name
-                                end
-                            end
-                        end
-                    end
-                end)
-            end
-        end
-    end)
-
-    local function roots()
-        return {Workspace, game:GetService("Lighting"), game:GetService("ReplicatedStorage")}
-    end
-
-    -- todos os lugares que parecem guardar o clima: {caminho, valor}
-    -- (leve: Workspace so ate 2 niveis; Lighting e ReplicatedStorage limitados; cache de 4s)
-    local function scanInto(list, inst, depth, budget)
-        if budget.n <= 0 then return end
-        pcall(function()
-            for k, v in pairs(inst:GetAttributes()) do
-                if isKey(k) then table.insert(list, {inst:GetFullName() .. " @" .. k, tostring(v)}) end
-            end
-        end)
-        if depth <= 0 then return end
-        for _, d in ipairs(inst:GetChildren()) do
-            budget.n -= 1
-            if budget.n <= 0 then return end
-            if d:IsA("ValueBase") and (isKey(d.Name) or isKey(inst.Name)) then
-                table.insert(list, {d:GetFullName(), tostring(d.Value)})
-            end
-            if not d:IsA("BasePart") and not d:IsA("Model") then
-                scanInto(list, d, depth - 1, budget)
-            elseif isKey(d.Name) then
-                scanInto(list, d, 1, budget)
-            end
-        end
-    end
-
-    -- o jogo mostra o clima no topo da tela: PlayerGui.AboveTopStrip.Stats.Frame.Weather
-    function W.fromHud()
-        local pg = player:FindFirstChildOfClass("PlayerGui")
-        local strip = pg and pg:FindFirstChild("AboveTopStrip")
-        local stats = strip and strip:FindFirstChild("Stats")
-        if not stats then return nil end
-        for _, f in ipairs(stats:GetChildren()) do
-            local lbl = f:FindFirstChild("Weather")
-            if lbl and lbl:IsA("TextLabel") and lbl.Text ~= "" then
-                return lbl.Text, lbl:GetFullName()
-            end
-        end
-        return nil
-    end
-
-    function W.candidates()
-        if W.cache and os.clock() - W.cacheAt < 4 then
-            return W.cache
-        end
-        local list = {}
-        local hud, hudPath = W.fromHud()
-        if hud then table.insert(list, {hudPath, hud}) end
-        scanInto(list, Workspace, 2, {n = 3000})
-        scanInto(list, game:GetService("Lighting"), 4, {n = 1500})
-        scanInto(list, game:GetService("ReplicatedStorage"), 4, {n = 4000})
-        if W.lastEvent then
-            table.insert(list, {"evento " .. tostring(W.lastEventFrom), W.lastEvent})
-        end
-        W.cache, W.cacheAt = list, os.clock()
-        return list
-    end
-
-    -- objeto visual com o nome do clima no mapa/ceu (ex.: "Aurora" no Lighting)
-    function W.visual(target)
-        local t = target:lower()
-        for _, root in ipairs({Workspace, game:GetService("Lighting"), Workspace.CurrentCamera}) do
-            for _, c in ipairs(root:GetChildren()) do
-                if c.Name:lower():find(t, 1, true) then return c:GetFullName() end
-            end
-        end
-        local wf = Workspace:FindFirstChild("Weather") or game:GetService("Lighting"):FindFirstChild("Weather")
-        if wf then
-            for _, c in ipairs(wf:GetDescendants()) do
-                if c.Name:lower():find(t, 1, true) then return c:GetFullName() end
-            end
-        end
-        return nil
-    end
-
-    -- clima atual (texto) e se bate com o procurado
-    function W.current()
-        local hud, hudPath = W.fromHud()
-        if hud then return hud, hudPath end
-        local cands = W.candidates()
-        -- prefere texto (StringValue/atributo de texto)
-        for _, c in ipairs(cands) do
-            if c[2] ~= "" and not tonumber(c[2]) and c[2] ~= "true" and c[2] ~= "false" then
-                return c[2], c[1]
-            end
-        end
-        return nil
-    end
-
-    function W.matches()
-        local t = W.target:lower()
-        local hud, hudPath = W.fromHud()
-        if hud and hud:lower():find(t, 1, true) then return true, hudPath .. " = " .. hud end
-        for _, c in ipairs(W.candidates()) do
-            if c[2]:lower():find(t, 1, true) then return true, c[1] .. " = " .. c[2] end
-        end
-        local vis = W.visual(W.target)
-        if vis then return true, "objeto " .. vis end
-        return false
-    end
-
-    function W.report()
-        local lines = {"CLIMA - RELATORIO (" .. game.JobId:sub(1, 8) .. ")"}
-        local cands = W.candidates()
-        if #cands == 0 then
-            table.insert(lines, "Nenhum valor/atributo com weather/clima no nome.")
-        end
-        for i, c in ipairs(cands) do
-            if i > 25 then break end
-            table.insert(lines, c[1] .. " = " .. c[2])
-        end
-        local vis = W.visual(W.target)
-        table.insert(lines, "Objeto '" .. W.target .. "' no mapa/céu: " .. (vis or "não"))
-        return table.concat(lines, "\n")
-    end
-
-    function W.refreshHistory()
-        if not W.historyLabel then return end
-        local lines = {"Servidores checados: " .. #W.history}
-        for i = #W.history, math.max(1, #W.history - 7), -1 do
-            local h = W.history[i]
-            table.insert(lines, string.format("%s  %s  %s", h.t or "", (h.job or ""):sub(1, 8), h.weather or "?"))
-        end
-        W.historyLabel.Text = table.concat(lines, "\n")
-    end
-
-    local function setStatus(t)
-        if W.statusLabel then W.statusLabel.Text = t end
-    end
-
-    -- lista de servidores publicos (pula cheios, o atual e os ja visitados)
-    function W.pickServer()
-        local visited = {}
-        for _, id in ipairs(W.visited) do visited[id] = true end
-        local cursor, options = nil, {}
-        for _ = 1, 5 do
-            local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
-                game.PlaceId, math.random() < 0.5 and "Asc" or "Desc", cursor and ("&cursor=" .. cursor) or "")
-            local ok, body = pcall(function() return game:HttpGet(url) end)
-            if not ok then break end
-            local ok2, data = pcall(function() return Http:JSONDecode(body) end)
-            if not ok2 or type(data) ~= "table" or type(data.data) ~= "table" then break end
-            for _, sv in ipairs(data.data) do
-                if sv.id ~= game.JobId and not visited[sv.id]
-                    and (tonumber(sv.playing) or 0) < (tonumber(sv.maxPlayers) or 0) - 1 then
-                    table.insert(options, sv.id)
-                end
-            end
-            if #options >= 15 or not data.nextPageCursor then break end
-            cursor = data.nextPageCursor
-        end
-        if #options == 0 then return nil end
-        return options[math.random(1, #options)]
-    end
-
-    -- o script volta sozinho no servidor novo
-    local function queueSelf()
-        return CFG.AutoExec.queue(true)
-    end
-
-    function W.hop(why)
-        if W.hopping then return end
-        W.hopping = true
-        for attempt = 1, 6 do
-            local id = W.pickServer()
-            if not id then
-                setStatus("Não achei servidor livre (tentativa " .. attempt .. "). Tentando de novo...")
-                task.wait(5)
-            else
-                table.insert(W.visited, id)
-                if #W.visited > 300 then table.remove(W.visited, 1) end
-                W.saveState()
-                local queued = queueSelf()
-                setStatus("Trocando para o servidor " .. id:sub(1, 8) .. "..." ..
-                    (queued and "" or "\n(sem link/RXHub.lua: o script não volta sozinho!)"))
-                local ok = pcall(function()
-                    TeleportService:TeleportToPlaceInstance(game.PlaceId, id, player)
-                end)
-                task.wait(10) -- se ainda estiver aqui, o teleporte falhou
-                if not ok then setStatus("Teleporte falhou, tentando outro...") end
-            end
-            if not W.hunting and why ~= "manual" then break end
-        end
-        W.hopping = false
-    end
-
-    local function found(where)
-        if CFG.Hook.onWeatherFound then pcall(CFG.Hook.onWeatherFound, W.target) end
-        if not W.keepGoing then
-            W.hunting = false
-            if W.toggle then W.toggle.set(false, true) end
-        end
-        W.saveState()
-        setStatus("ACHOU " .. W.target .. "!\n" .. where)
-        pcall(function()
-            game:GetService("StarterGui"):SetCore("SendNotification",
-                {Title = "RX HUB", Text = W.target .. " encontrado neste servidor!", Duration = 15})
-        end)
-        pcall(function()
-            local s = Instance.new("Sound")
-            s.SoundId = "rbxassetid://9118823101"
-            s.Volume = 1
-            s.Parent = Workspace.CurrentCamera
-            s:Play()
-            game:GetService("Debris"):AddItem(s, 5)
-        end)
-    end
-
-    -- verifica este servidor e troca se nao for
-    function W.startHunt()
-        if W.running then return end
-        W.running = true
-        local t0 = os.clock()
-        while W.hunting and not unloaded do
-            local ok, where = W.matches()
-            if ok then
-                table.insert(W.history, {job = game.JobId, weather = W.target, t = os.date("%H:%M")})
-                W.refreshHistory()
-                found(where)
-                if not W.keepGoing then break end
-                -- continuar: espera o webhook sair e vai para o proximo servidor
-                table.insert(W.visited, game.JobId)
-                W.saveState()
-                task.wait(4)
-                W.hop("auto")
-                t0 = os.clock()
-            end
-            local left = W.waitTime - (os.clock() - t0)
-            -- o clima do topo da tela ja apareceu e nao e o procurado: troca na hora
-            -- (nao precisa esperar o tempo todo; deixa 2s para o texto estabilizar)
-            if W.fromHud() and os.clock() - t0 >= 2 then
-                left = 0
-            end
-            if left <= 0 then
-                table.insert(W.history, {job = game.JobId, weather = W.current() or "?", t = os.date("%H:%M")})
-                if CFG.Hook.onWeatherChecked then pcall(CFG.Hook.onWeatherChecked, W.current() or "?") end
-                if #W.history > 100 then table.remove(W.history, 1) end
-                table.insert(W.visited, game.JobId)
-                W.refreshHistory()
-                W.saveState()
-                W.hop("auto")
-                t0 = os.clock()
-            else
-                setStatus(string.format("Procurando %s... clima aqui: %s\nTrocando em %.0fs", W.target,
-                    W.current() or "?", left))
-            end
-            task.wait(1)
-        end
-        W.running = false
-        if not W.hunting then
-            if W.statusLabel and not W.statusLabel.Text:find("ACHOU", 1, true) then
-                setStatus("Procura desligada")
-            end
-        end
-    end
-
-    -- painel do clima atual
-    task.spawn(function()
-        task.wait(10) -- deixa o jogo terminar de carregar
-        while not unloaded do
-            if W.nowLabel then
-                local cur, where = W.current()
-                W.nowLabel.Text = "Clima: " .. (cur or "não detectado") .. (where and ("\n(" .. where .. ")") or "")
-            end
-            task.wait(6)
-        end
-    end)
-
-    W.refreshHistory()
-    -- voltou de um teleporte com a procura ligada: continua sozinho
-    if W.hunting then
-        task.delay(5, W.startHunt) -- da tempo do webhook carregar
-    end
-end)
-
 stage("8b Aim FOV", function()
     local A = Move.aim
     local c = Instance.new("Frame")
@@ -8676,136 +8449,6 @@ stage("8b Aim FOV", function()
             connect(shots.ChildAdded, function(p)
                 pcall(Move.aimShotSeen, p)
             end)
-        end
-    end)
-end)
-
--- ===== WEBHOOK + ENTRAR EM SERVIDOR =====
-stage("8g Webhook", function()
-    local H = CFG.Hook
-    local Http = game:GetService("HttpService")
-    local TeleportService = game:GetService("TeleportService")
-
-    function H.save()
-        if not writefile then return end
-        pcall(function()
-            writefile(H.file, Http:JSONEncode({onFound = H.onFound, onEach = H.onEach,
-                mention = H.mention, found = H.found}))
-        end)
-    end
-
-    local function requestFn()
-        return (syn and syn.request) or http_request or request or (http and http.request)
-            or (fluxus and fluxus.request)
-    end
-
-    -- codigo que entra direto neste servidor (cole no executor)
-    function H.joinCode(placeId, jobId)
-        return string.format('game:GetService("TeleportService"):TeleportToPlaceInstance(%d,\'%s\')',
-            placeId or game.PlaceId, jobId or game.JobId)
-    end
-
-    local function setStatus(t)
-        if H.status then H.status.Text = t end
-    end
-
-    -- link do navegador no formato do Roblox (play.roblox.com). O joinAttemptId e um
-    -- codigo novo por tentativa; quem escolhe o servidor e o gameInstanceId (JobId).
-    function H.browserLink(placeId, jobId)
-        return string.format(
-            "https://play.roblox.com/games/start?placeId=%d&gameInstanceId=%s&joinAttemptId=%s&showedMaturityRating=true",
-            placeId or game.PlaceId, jobId or game.JobId, Http:GenerateGUID(false):lower())
-    end
-
-    -- manda a mensagem (embed) para o Discord
-    function H.send(title, color, weather)
-        if not H.url:match("^https://[%w%.]*discord[%w%.]*%.com/api/webhooks/") then
-            setStatus("Webhook: cole um link válido do Discord (…/api/webhooks/…)")
-            return false
-        end
-        local req = requestFn()
-        if not req then
-            setStatus("Webhook: o executor não tem request()")
-            return false
-        end
-        local players = #game:GetService("Players"):GetPlayers()
-        local maxp = game:GetService("Players").MaxPlayers
-        local job = game.JobId
-        local body = {
-            content = H.mention and "@everyone" or nil,
-            embeds = {{
-                title = title,
-                color = color,
-                fields = {
-                    {name = "🔗 Join Server", value = "```lua\n" .. H.joinCode(game.PlaceId, job) .. "\n```"},
-                    {name = "🌌 Clima", value = "`" .. tostring(weather or "?") .. "`", inline = true},
-                    {name = "👥 Jogadores", value = "`" .. players .. "/" .. maxp .. "`", inline = true},
-                    {name = "🆔 JobId", value = "`" .. job .. "`"},
-                    {name = "🌐 Link", value = H.browserLink(game.PlaceId, job)},
-                },
-                footer = {text = "RX HUB | Webhook"},
-                timestamp = DateTime.now():ToIsoDate(),
-            }},
-        }
-        local ok, res = pcall(req, {
-            Url = H.url, Method = "POST",
-            Headers = {["Content-Type"] = "application/json"},
-            Body = Http:JSONEncode(body),
-        })
-        local code = ok and type(res) == "table" and (res.StatusCode or res.Status) or nil
-        if ok and (not code or (tonumber(code) and tonumber(code) < 300)) then
-            setStatus("Webhook enviado: " .. title .. " (" .. os.date("%H:%M:%S") .. ")")
-            return true
-        end
-        setStatus("Webhook falhou: " .. tostring(code or res))
-        return false
-    end
-
-    -- chamado pela aba WEATHER
-    function H.onWeatherFound(weather)
-        table.insert(H.found, {job = game.JobId, place = game.PlaceId, weather = weather, t = os.date("%d/%m %H:%M")})
-        if #H.found > 20 then table.remove(H.found, 1) end
-        H.save()
-        if H.refreshList then H.refreshList() end
-        if H.onFound and H.url ~= "" then
-            task.spawn(H.send, "🌌 " .. tostring(weather) .. " encontrado!", 0x57F287, weather)
-        end
-    end
-
-    function H.onWeatherChecked(weather)
-        if H.onEach and H.url ~= "" then
-            task.spawn(H.send, "Servidor checado", 0x5865F2, weather)
-        end
-    end
-
-    -- pega JobId (e PlaceId, se tiver) de um texto colado: so o JobId, o codigo inteiro ou o link
-    function H.parse(text)
-        local job = text:match("%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x")
-        local place = tonumber(text:match("TeleportToPlaceInstance%(%s*(%d+)") or text:match("placeId=(%d+)") or "")
-        return job, place or game.PlaceId
-    end
-
-    function H.join(text)
-        local job, place = H.parse(text or "")
-        if not job then
-            setStatus("Não achei um JobId nesse texto")
-            return
-        end
-        if job == game.JobId then
-            setStatus("Você já está nesse servidor")
-            return
-        end
-        pcall(CFG.AutoExec.queue)
-        setStatus("Entrando no servidor " .. job:sub(1, 8) .. "...")
-        local ok, err = pcall(function()
-            TeleportService:TeleportToPlaceInstance(place, job, player)
-        end)
-        if not ok then setStatus("Falhou: " .. tostring(err)) end
-    end
-
-    connect(TeleportService.TeleportInitFailed, function(plr, result, msg)
-        if plr == player then
-            setStatus("Não entrou: " .. tostring(result) .. "\n" .. tostring(msg) .. "\n(servidor cheio ou fechado?)")
         end
     end)
 end)
