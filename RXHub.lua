@@ -38,13 +38,15 @@ CFG.Boss = {on = false, status = nil,
             minionsFirst = true, minionRange = 80},
     }}
 -- auto executar de novo ao trocar de servidor (queue_on_teleport)
-CFG.AutoExec = {on = true, url = "https://pastebin.com/raw/73eTVcwT", file = "RXHub_autoexec.json", queued = false}
+CFG.AutoExec = {on = true, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", file = "RXHub_autoexec.json", queued = false}
 pcall(function()
     if isfile and readfile and isfile(CFG.AutoExec.file) then
         local d = game:GetService("HttpService"):JSONDecode(readfile(CFG.AutoExec.file))
         if type(d) == "table" then
             CFG.AutoExec.on = d.on ~= false
-            if type(d.url) == "string" and d.url ~= "" then CFG.AutoExec.url = d.url end
+            if type(d.url) == "string" and d.url ~= "" and not d.url:find("73eTVcwT", 1, true) then
+                CFG.AutoExec.url = d.url
+            end
         end
     end
 end)
@@ -65,7 +67,7 @@ function CFG.AutoExec.code()
     local url = A.url ~= "" and A.url or (CFG.Weather and CFG.Weather.url) or ""
     local load
     if url:match("^https?://") then
-        load = string.format('loadstring(game:HttpGet(%q))()', url)
+        load = string.format('loadstring(game:HttpGet(%q .. "?t=" .. tostring(tick())))()', url)
     elseif isfile and isfile("RXHub.lua") then
         load = 'loadstring(readfile("RXHub.lua"))()'
     end
@@ -85,7 +87,7 @@ function CFG.AutoExec.queue(force)
 end
 
 -- clima: procura servidor com o clima escolhido (estado salvo para continuar depois do teleporte)
-CFG.Weather = {target = "Aurora", hunting = false, waitTime = 10, url = "https://pastebin.com/raw/73eTVcwT", visited = {}, history = {},
+CFG.Weather = {target = "Aurora", hunting = false, waitTime = 10, url = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua", visited = {}, history = {},
     file = "RXHub_weather.json"}
 pcall(function()
     if isfile and readfile and isfile(CFG.Weather.file) then
@@ -95,7 +97,9 @@ pcall(function()
             W.target = type(d.target) == "string" and d.target or W.target
             W.hunting = d.hunting == true
             W.waitTime = tonumber(d.waitTime) or W.waitTime
-            if type(d.url) == "string" and d.url ~= "" then W.url = d.url end
+            if type(d.url) == "string" and d.url ~= "" and not d.url:find("73eTVcwT", 1, true) then
+                W.url = d.url
+            end
             W.visited = type(d.visited) == "table" and d.visited or {}
             W.history = type(d.history) == "table" and d.history or {}
         end
