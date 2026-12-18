@@ -35,7 +35,7 @@ end
 -- CONFIGURACOES
 ----------------------------------------------------------------
 local CFG = {}
-CFG.VERSION = "v18.12-1430" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-1440" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -8921,6 +8921,11 @@ stage("8e Weather", function()
                 break
             end
             local left = W.waitTime - (os.clock() - t0)
+            -- o clima do topo da tela ja apareceu e nao e o procurado: troca na hora
+            -- (nao precisa esperar o tempo todo; deixa 2s para o texto estabilizar)
+            if W.fromHud() and os.clock() - t0 >= 2 then
+                left = 0
+            end
             if left <= 0 then
                 table.insert(W.history, {job = game.JobId, weather = W.current() or "?", t = os.date("%H:%M")})
                 if CFG.Hook.onWeatherChecked then pcall(CFG.Hook.onWeatherChecked, W.current() or "?") end
