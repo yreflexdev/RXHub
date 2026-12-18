@@ -38,7 +38,7 @@ end
 local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
-CFG.VERSION = "v18.12-1955" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-2010" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.7           -- pausa entre etapas do carregamento (maior = mais leve)
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -2078,9 +2078,35 @@ local function computePath(root, goal)
     local forTarget = currentTarget
 
     task.spawn(function()
-        local ok = pcall(function()
-            path:ComputeAsync(root.Position, goal)
-        end)
+        local from = root.Position
+        local function try(g)
+            local ok = pcall(function() path:ComputeAsync(from, g) end)
+            return ok and path.Status
+        end
+
+        local status = try(goal)
+        local partial
+        -- nao achou caminho ate o ponto: tenta pontos em volta (beira da plataforma,
+        -- um pouco acima, outros lados) e usa o primeiro que da para chegar
+        if status ~= Enum.PathStatus.Success then
+            if status == Enum.PathStatus.ClosestNoPath then
+                partial = path:GetWaypoints() -- chega o mais perto possivel, se nada der
+            end
+            local tries = 0
+            for _, r in ipairs({3, 6, 9}) do
+                for k = 0, 7 do
+                    local a = k * math.pi / 4
+                    for _, up in ipairs({0, 3}) do
+                        if forTarget ~= currentTarget then break end
+                        tries += 1
+                        status = try(goal + Vector3.new(math.cos(a) * r, up, math.sin(a) * r))
+                        if status == Enum.PathStatus.Success then break end
+                    end
+                    if status == Enum.PathStatus.Success or tries >= 18 then break end
+                end
+                if status == Enum.PathStatus.Success or tries >= 18 then break end
+            end
+        end
 
         -- o alvo mudou enquanto calculava: descarta a rota velha
         if forTarget ~= currentTarget then
@@ -2089,18 +2115,31 @@ local function computePath(root, goal)
             return
         end
 
-        if ok and path.Status == Enum.PathStatus.Success then
+        if status == Enum.PathStatus.Success then
+            Move.pathFails = 0
             waypoints = path:GetWaypoints()
             wpIndex = 2
             if farmEnabled or Tree.enabled then
                 pcall(drawRoute, waypoints)
             end
+        elseif partial and #partial > 1 then
+            waypoints = partial
+            wpIndex = 2
+            Move.pathFails = (Move.pathFails or 0) + 1
         else
             waypoints = nil
             pcall(clearRoute)
+            Move.pathFails = (Move.pathFails or 0) + 1
             if Tree and Tree.markNoRoute then
                 Tree.markNoRoute(goal)
             end
+        end
+        -- mob num lugar sem caminho nenhum (4 tentativas): deixa ele de lado por um tempo
+        if farmEnabled and forTarget and (Move.pathFails or 0) >= 4 then
+            Move.pathFails = 0
+            log("Sem caminho ate " .. tostring(forTarget.Name) .. ": ignorando por 30s")
+            pcall(ignoreMob, forTarget, 30)
+            currentTarget = nil
         end
         computing = false
     end)
@@ -2783,9 +2822,12 @@ local function farmStep()
     local magicNow = isMagicMode()
     local keep, range = Move.combatRanges(magicNow)
     local desired = (keep + range) / 2
+    -- alvo num lugar ALTO (plataforma, telhado): com espada nao da para bater de baixo.
+    -- Conta como "longe" e a rota vai ate a altura dele (pulando/subindo).
+    local elevated = not magicNow and (tpos.Y - root.Position.Y) > 5
     local standPos = Vector3.new(
         tpos.X + away.X * (desired + K.radius),
-        root.Position.Y,
+        elevated and tpos.Y or root.Position.Y,
         tpos.Z + away.Z * (desired + K.radius)
     )
     local facePos = Vector3.new(tpos.X, root.Position.Y, tpos.Z)
@@ -2795,7 +2837,7 @@ local function farmStep()
     if CFG.DODGE and Move.dodge.active then
         clearRoute()
         label = "Desviando e batendo em"
-    elseif dist <= range then
+    elseif dist <= range and not elevated then
         setSprint(false)
         clearRoute()
         if dist < keep then
@@ -2807,7 +2849,7 @@ local function farmStep()
             label = "Atacando"
         end
         Move.faceSmooth(root, facePos, 0.3)
-    elseif CFG.DODGE and K.closing > CFG.DODGE_SPEED and dist < range + 10 then
+    elseif CFG.DODGE and not elevated and K.closing > CFG.DODGE_SPEED and dist < range + 10 then
         -- ele ja esta vindo: espera no lugar
         setSprint(false)
         clearRoute()
@@ -4090,11 +4132,10 @@ Move.dodge = {active = false, track = {}, near = {}, lastNear = 0, holdUntil = 0
 
 CFG.DODGE_LOOKAHEAD = 0.4       -- segundos de previsao da posicao do slime
 CFG.DODGE_MARGIN = 3            -- folga extra alem da distancia segura antes de parar de recuar
-CFG.DODGE_MODE = "pulo"         -- "pulo" (pula para tras), "correr" ou "teleporte" (passo instantaneo)
+CFG.DODGE_MODE = "pulo"         -- "pulo" (pula para tras) ou "correr" (corre para tras)
 CFG.DODGE_RUN = 30              -- velocidade minima ao recuar (studs/s), independente do WalkSpeed
 CFG.DASH_SPEED = 55             -- forca do pulo para tras
 CFG.DASH_UP = 24                -- altura do pulo para tras
-CFG.DASH_TP = 7                 -- tamanho do passo no modo teleporte
 CFG.DASH_COOLDOWN = 0.45        -- tempo minimo entre pulos/passos
 CFG.DODGE_MAX_STEP = 1.5        -- diferenca de altura maxima do chao no recuo (o slime precisa conseguir seguir)
 CFG.ALWAYS_SWING = true         -- golpeia o alvo sempre, mesmo achando que esta fora do alcance
@@ -4240,7 +4281,8 @@ function Move.dodgeStep()
     local magicNow = weaponMode == "scepter"
     local keep, range = Move.combatRanges(magicNow)
     -- recua no maximo ate a beirada do alcance (para continuar acertando)
-    local releaseGap = math.max(math.min(keep + CFG.DODGE_MARGIN, range - 0.5), keep)
+    local extra = CFG.DODGE_MODE == "correr" and 2.5 or 0
+    local releaseGap = math.max(math.min(keep + CFG.DODGE_MARGIN + extra, range - 0.5), keep)
     local lookahead = CFG.DODGE_LOOKAHEAD
     pcall(function()
         lookahead += math.min(player:GetNetworkPing(), 0.3)
@@ -4292,14 +4334,15 @@ function Move.dodgeStep()
     end
 
     if danger then
-        D.holdUntil = now + CFG.DODGE_TIME
+        -- correr: recua pelo menos 0.6s de cada vez
+        D.holdUntil = now + math.max(CFG.DODGE_TIME, CFG.DODGE_MODE == "correr" and 0.6 or 0)
     end
 
     if danger or now < D.holdUntil then
         if push.Magnitude < 0.01 then
             push = D.lastDir or Vector3.new(1, 0, 0)
         end
-        local wantFar = CFG.DODGE_MODE ~= "correr"
+        local wantFar = true
         local dir, farOk = Move.dodgeDirection(root, push.Unit, character, worstObj, wantFar)
         if not dir and wantFar then
             dir = Move.dodgeDirection(root, push.Unit, character, worstObj, false)
@@ -4313,7 +4356,8 @@ function Move.dodgeStep()
         local turn = 1 - math.exp(-dt * (danger and worstGap < keep * 0.6 and 14 or 7))
         local sd = D.smoothDir or dir
         if sd:Dot(dir) < -0.5 then
-            sd = (sd + dir * 2) -- direcao oposta: passa pelo lado, nao da re seco
+            -- direcao oposta: com perigo vira na hora (senao fica indo e voltando)
+            sd = danger and dir or (sd + dir * 2)
         end
         sd = sd:Lerp(dir, turn)
         if sd.Magnitude < 0.05 then sd = dir end
@@ -4331,21 +4375,17 @@ function Move.dodgeStep()
         local onGround = humanoid.FloorMaterial ~= Enum.Material.Air
         local canDash = now - (D.lastDash or 0) > CFG.DASH_COOLDOWN
 
-        if CFG.DODGE_MODE == "teleporte" and canDash and danger and farOk then
-            -- passo instantaneo para tras
-            D.lastDash = now
-            root.CFrame = root.CFrame + dir * CFG.DASH_TP
-        elseif CFG.DODGE_MODE == "pulo" and canDash and danger and onGround and farOk then
+        if CFG.DODGE_MODE == "pulo" and canDash and danger and onGround and farOk then
             -- pula para tras com forca
             D.lastDash = now
             humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
             root.AssemblyLinearVelocity = dir * CFG.DASH_SPEED + Vector3.new(0, CFG.DASH_UP, 0)
         else
-            -- acelera aos poucos ate a velocidade de recuo (antes era um tranco)
+            -- corre para tras: acelera rapido ate a velocidade de recuo (sem tranco seco)
             local h = Move.flat(vel)
             if h:Dot(dir) < CFG.DODGE_RUN then
                 local want = dir * CFG.DODGE_RUN
-                local blend = h:Lerp(want, 0.25)
+                local blend = h:Lerp(want, CFG.DODGE_MODE == "correr" and 0.6 or 0.3)
                 root.AssemblyLinearVelocity = Vector3.new(blend.X, vel.Y, blend.Z)
             end
         end
@@ -6610,12 +6650,12 @@ stage("6/9 Abas", function()
             if n and n >= 0.5 and n <= 30 then CFG.DODGE_SPEED = n end
             box.Text = tostring(CFG.DODGE_SPEED)
         end)
+        if CFG.DODGE_MODE ~= "pulo" and CFG.DODGE_MODE ~= "correr" then CFG.DODGE_MODE = "correr" end
         local modeLabels = {
             pulo = "Recuo: PULO PARA TRÁS (clique para trocar)",
             correr = "Recuo: CORRER PARA TRÁS (clique para trocar)",
-            teleporte = "Recuo: PASSO INSTANTÂNEO (clique para trocar)",
         }
-        local modeNext = {pulo = "correr", correr = "teleporte", teleporte = "pulo"}
+        local modeNext = {pulo = "correr", correr = "pulo"}
         local modeButton
         modeButton = makeButton(page, modeLabels[CFG.DODGE_MODE], nil, function()
             CFG.DODGE_MODE = modeNext[CFG.DODGE_MODE]
@@ -6635,11 +6675,6 @@ stage("6/9 Abas", function()
             local n = tonumber(text)
             if n and n >= 0 and n <= 150 then CFG.DASH_UP = n end
             box.Text = tostring(CFG.DASH_UP)
-        end)
-        makeInput(page, "Passo do teleporte", CFG.DASH_TP, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 1 and n <= 40 then CFG.DASH_TP = n end
-            box.Text = tostring(CFG.DASH_TP)
         end)
         makeInput(page, "Previsão (s)", CFG.DODGE_LOOKAHEAD, function(text, box)
             local n = tonumber(text)
@@ -7573,16 +7608,19 @@ stage("8/9 Sistema de Farm", function()
         end
     end)
 
+    -- rotas que pulam e sobem (escadas de treliça, degraus, plataformas)
     currentPath = PathfindingService:CreatePath({
         AgentRadius = 2,
         AgentHeight = 5,
         AgentCanJump = true,
-        WaypointSpacing = 4,
+        AgentCanClimb = true,
+        WaypointSpacing = 3,
     })
     widePath = PathfindingService:CreatePath({
         AgentRadius = 3.5,
         AgentHeight = 6,
         AgentCanJump = true,
+        AgentCanClimb = true,
         WaypointSpacing = 3,
     })
 
