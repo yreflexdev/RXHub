@@ -38,8 +38,8 @@ end
 local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
-CFG.VERSION = "v18.12-1935" -- aparece no titulo: confira se carregou a versao nova
-CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
+CFG.VERSION = "v18.12-1940" -- aparece no titulo: confira se carregou a versao nova
+CFG.STAGE_DELAY = 0.7           -- pausa entre etapas do carregamento (maior = mais leve)
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
 CFG.RANGE = 300                -- ESP: distancia maxima (studs)
@@ -205,6 +205,7 @@ local function stage(name, fn)
     end
 
     log("Carregando: " .. name)
+    if writefile then pcall(writefile, "hub_log.txt", logBuffer) end -- grava antes de rodar a etapa
     task.wait(CFG.STAGE_DELAY)
 
     local ok, err = pcall(fn)
