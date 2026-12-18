@@ -38,7 +38,7 @@ end
 local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
-CFG.VERSION = "v18.12-1940" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-1955" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.7           -- pausa entre etapas do carregamento (maior = mais leve)
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -2246,9 +2246,27 @@ local function checkStuck(humanoid, root, goal)
 end
 
 -- anda ate goal desviando de obstaculos; retorna "preso" quando desistiu
+-- MOVIMENTO MAIS HUMANO: o ponto para onde anda desliza ate o destino novo
+-- (sem virar 90 graus de uma vez); se o destino mudar muito (outro alvo), vai direto
 local function moveTo(humanoid, pos)
     Stuck.moveGoal = pos
-    humanoid:MoveTo(pos)
+    local cur = Move.smoothGoal
+    if not cur or (cur - pos).Magnitude > 25 then
+        cur = pos
+    else
+        cur = cur:Lerp(pos, 0.35)
+    end
+    Move.smoothGoal = cur
+    humanoid:MoveTo(cur)
+end
+
+-- vira de frente aos poucos (antes girava na hora, todo frame)
+function Move.faceSmooth(root, targetPos, rate)
+    local p = root.Position
+    local look = Vector3.new(targetPos.X, p.Y, targetPos.Z)
+    if (look - p).Magnitude < 0.2 then return end
+    local goal = CFrame.lookAt(p, look)
+    root.CFrame = root.CFrame:Lerp(goal, rate or 0.25)
 end
 
 local function followPath(humanoid, root, goal)
@@ -2306,7 +2324,15 @@ local function followPath(humanoid, root, goal)
         if wp.Action == Enum.PathWaypointAction.Jump then
             humanoid.Jump = true
         end
-        moveTo(humanoid, wp.Position)
+        local nextWp = waypoints[wpIndex + 1]
+        local aim = wp.Position
+        if nextWp and wp.Action ~= Enum.PathWaypointAction.Jump then
+            local d = Vector3.new(wp.Position.X - root.Position.X, 0, wp.Position.Z - root.Position.Z).Magnitude
+            if d < 7 then
+                aim = wp.Position:Lerp(nextWp.Position, 0.5 * (1 - d / 7)) -- curva suave
+            end
+        end
+        moveTo(humanoid, aim)
     else
         moveTo(humanoid, goal)
     end
@@ -2780,13 +2806,13 @@ local function farmStep()
             humanoid:MoveTo(root.Position)
             label = "Atacando"
         end
-        root.CFrame = CFrame.lookAt(root.Position, facePos)
+        Move.faceSmooth(root, facePos, 0.3)
     elseif CFG.DODGE and K.closing > CFG.DODGE_SPEED and dist < range + 10 then
         -- ele ja esta vindo: espera no lugar
         setSprint(false)
         clearRoute()
         humanoid:MoveTo(root.Position)
-        root.CFrame = CFrame.lookAt(root.Position, facePos)
+        Move.faceSmooth(root, facePos, 0.3)
         label = "Esperando chegar e batendo em"
     else
         setSprint(autoSprint)
@@ -3792,7 +3818,7 @@ function Tree.step()
     else
         humanoid:MoveTo(root.Position)
     end
-    root.CFrame = CFrame.lookAt(root.Position, Vector3.new(tpos.X, root.Position.Y, tpos.Z))
+    Move.faceSmooth(root, tpos, 0.3)
 
     if Tree.start == 0 then
         Tree.start = os.clock()
@@ -4281,6 +4307,18 @@ function Move.dodgeStep()
         end
         -- encurralado: anda de lado colado no slime em vez de subir/pular num lugar ruim
         dir = dir or (push.Unit:Cross(Vector3.yAxis).Unit * D.side)
+        -- curva suave: a direcao muda aos poucos (perigo forte = muda mais rapido)
+        local dt = math.clamp(now - (D.lastStep or now), 0, 0.1)
+        D.lastStep = now
+        local turn = 1 - math.exp(-dt * (danger and worstGap < keep * 0.6 and 14 or 7))
+        local sd = D.smoothDir or dir
+        if sd:Dot(dir) < -0.5 then
+            sd = (sd + dir * 2) -- direcao oposta: passa pelo lado, nao da re seco
+        end
+        sd = sd:Lerp(dir, turn)
+        if sd.Magnitude < 0.05 then sd = dir end
+        dir = Vector3.new(sd.X, 0, sd.Z).Unit
+        D.smoothDir = dir
         D.lastDir = dir
         D.active = true
         D.gap = worstGap
@@ -4303,22 +4341,27 @@ function Move.dodgeStep()
             humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
             root.AssemblyLinearVelocity = dir * CFG.DASH_SPEED + Vector3.new(0, CFG.DASH_UP, 0)
         else
-            -- garante velocidade de recuo (o andar normal e lento demais)
+            -- acelera aos poucos ate a velocidade de recuo (antes era um tranco)
             local h = Move.flat(vel)
             if h:Dot(dir) < CFG.DODGE_RUN then
-                root.AssemblyLinearVelocity = dir * CFG.DODGE_RUN + Vector3.new(0, vel.Y, 0)
+                local want = dir * CFG.DODGE_RUN
+                local blend = h:Lerp(want, 0.25)
+                root.AssemblyLinearVelocity = Vector3.new(blend.X, vel.Y, blend.Z)
             end
         end
 
         -- continua de frente para o alvo para conseguir bater
         local face = currentTarget and getMobPos(currentTarget)
         if face then
-            root.CFrame = CFrame.lookAt(myPos, Vector3.new(face.X, myPos.Y, face.Z))
+            Move.faceSmooth(root, face, 0.2)
         end
     elseif D.active then
+        -- termina o desvio deslizando um pouco (sem freada seca)
         D.active = false
         humanoid.AutoRotate = true
-        humanoid:MoveTo(myPos)
+        local glide = D.smoothDir or Vector3.zero
+        humanoid:MoveTo(myPos + glide * 2.5)
+        D.smoothDir = nil
     end
 end
 
