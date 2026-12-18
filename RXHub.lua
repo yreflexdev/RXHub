@@ -35,7 +35,7 @@ end
 -- CONFIGURACOES
 ----------------------------------------------------------------
 local CFG = {}
-CFG.VERSION = "v18.12-1415" -- aparece no titulo: confira se carregou a versao nova
+CFG.VERSION = "v18.12-1430" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -5730,7 +5730,8 @@ stage("4/9 Janela do menu", function()
     local mini = Instance.new("TextButton")
     mini.Name = "RXMini"
     mini.Size = UDim2.fromOffset(46, 46)
-    mini.Position = UDim2.new(0.5, -23, 0, 8) -- em cima, no meio
+    mini.AnchorPoint = Vector2.new(0.5, 0)
+    mini.Position = UDim2.new(0.5, 0, 0, 6) -- em cima, no meio da tela
     mini.BackgroundColor3 = Color3.new(1, 1, 1)
     mini.Text = "RX"
     mini.TextColor3 = Color3.new(1, 1, 1)
@@ -5759,8 +5760,9 @@ stage("4/9 Janela do menu", function()
         menu.Visible = true
     end
     connect(minimize.MouseButton1Click, CFG.UI.minimize)
-    -- comeca minimizado (clique no quadradinho para abrir)
+    -- comeca minimizado, em cima no meio (clique no quadradinho para abrir)
     CFG.UI.minimize()
+    print("[RX HUB] versão " .. CFG.VERSION .. " carregada")
 
     -- quadradinho: segurar e arrastar move; clique rapido (sem arrastar) abre o menu
     local mDrag, mStart, mPos, mMoved = false, nil, nil, false
