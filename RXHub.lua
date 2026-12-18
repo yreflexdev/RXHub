@@ -35,6 +35,7 @@ end
 -- CONFIGURACOES
 ----------------------------------------------------------------
 local CFG = {}
+CFG.VERSION = "v18.12-1415" -- aparece no titulo: confira se carregou a versao nova
 CFG.STAGE_DELAY = 0.4           -- pausa entre etapas do carregamento
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
@@ -5664,7 +5665,7 @@ stage("4/9 Janela do menu", function()
     title.Size = UDim2.new(1, -120, 0, 18)
     title.Position = UDim2.fromOffset(48, 7)
     title.BackgroundTransparency = 1
-    title.Text = "RX HUB"
+    title.Text = "RX HUB  ·  " .. CFG.VERSION
     title.TextColor3 = COLORS.text
     title.Font = Enum.Font.GothamBlack
     title.TextSize = 14
@@ -5734,11 +5735,13 @@ stage("5/9 Barra de abas", function()
     sidebar.BackgroundColor3 = COLORS.side
     sidebar.BorderSizePixel = 0
     sidebar.ScrollingDirection = Enum.ScrollingDirection.Y
-    sidebar.ScrollBarThickness = 3
+    sidebar.ScrollBarThickness = 4
     sidebar.ScrollBarImageColor3 = COLORS.accent
     sidebar.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
     sidebar.CanvasSize = UDim2.new()
     sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    sidebar.ClipsDescendants = true -- nada sai para fora da barra
+    sidebar.ScrollingEnabled = true
     corner(sidebar, 10)
     stroke(sidebar, COLORS.stroke, 1, 0.5)
 
