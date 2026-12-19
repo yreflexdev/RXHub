@@ -38,8 +38,8 @@ end
 local CFG = {}
 -- ===== LINKS FIXOS (so mudam aqui no codigo; o painel nao edita) =====
 CFG.LOADSTRING_URL = "https://raw.githubusercontent.com/yreflexdev/RXHub/main/RXHub.lua"
-CFG.VERSION = "v18.12-2030" -- aparece no titulo: confira se carregou a versao nova
-CFG.STAGE_DELAY = 0.7           -- pausa entre etapas do carregamento (maior = mais leve)
+CFG.VERSION = "v18.12-2430" -- aparece no titulo: confira se carregou a versao nova
+CFG.STAGE_DELAY = 1.0           -- pausa entre etapas do carregamento (maior = mais leve)
 CFG.ITEM_DELAY = 0.05           -- pausa entre itens do menu
 
 CFG.RANGE = 300                -- ESP: distancia maxima (studs)
@@ -158,7 +158,7 @@ CFG.SWORD_HIT_DIST = 10         -- espada: comeca a bater quando o mob estiver a
 CFG.DODGE = true                -- recua quando o slime vem para cima
 CFG.DODGE_SPEED = 2.5           -- velocidade (studs/s) do slime vindo que ja faz recuar
 CFG.DODGE_TIME = 0.25           -- tempo minimo de recuo depois que o perigo passa
-CFG.DODGE_LEARN = true          -- tomou hit: aumenta a distancia segura sozinho
+CFG.DODGE_LEARN = false         -- (desligado: distancias fixas por mob)
 CFG.MAGIC_KEEP = 12             -- cetro: distancia minima do slime
 CFG.MAGIC_RANGE = 35            -- cetro: distancia maxima para lancar a magia
 CFG.ATTACK_DELAY = 0.1
@@ -199,12 +199,143 @@ end
 
 local loadFailed = false
 
+-- ===== AUTO CORRECAO DE CRASH =====
+-- Antes de cada etapa grava qual e (hub_fase.json). Se o Roblox fechar no meio,
+-- na proxima execucao essa etapa e PULADA (se for opcional) e fica anotada em
+-- hub_pular.json. Assim o hub abre mesmo se uma parte derrubar o jogo.
+local OPTIONAL = {["8a Console de remotes"] = true, ["7/9 Sistema de ESP"] = true, ["8c Auto Boss"] = true, ["8d Desvio do boss"] = true,
+    ["8b Aim FOV"] = true, ["8f Auto executar"] = true}
+local SKIP = {}
+local crashedAt
+pcall(function()
+    local Hs = game:GetService("HttpService")
+    local okS, rawS = pcall(readfile, "hub_pular.json")
+    if okS and type(rawS) == "string" and rawS ~= "" then
+        local d = Hs:JSONDecode(rawS)
+        if type(d) == "table" then for _, n in ipairs(d) do SKIP[n] = true end end
+    end
+    local okF, rawF = pcall(readfile, "hub_fase.json")
+    if okF and type(rawF) == "string" and rawF ~= "" then
+        local d = Hs:JSONDecode(rawF)
+        if type(d) == "table" and d.done == false and type(d.stage) == "string" then
+            crashedAt = d.stage
+            if OPTIONAL[d.stage] then SKIP[d.stage] = true end
+        end
+    end
+    local list = {}
+    for n in pairs(SKIP) do table.insert(list, n) end
+    if writefile then writefile("hub_pular.json", Hs:JSONEncode(list)) end
+end)
+local function setPhase(name, done)
+    pcall(function()
+        if writefile then
+            writefile("hub_fase.json", game:GetService("HttpService"):JSONEncode({stage = name, done = done}))
+        end
+    end)
+end
+CFG.SKIPPED = SKIP
+CFG.CRASHED_AT = crashedAt
+
+
+-- ===== TELA DE CARREGAMENTO =====
+-- Mostra o progresso e carrega uma parte de cada vez (o menu so aparece no fim).
+local Loader = {total = 14, done = 0}
+pcall(function()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    local plr = game:GetService("Players").LocalPlayer
+    local pg = plr:WaitForChild("PlayerGui", 15)
+    if not pg then return end
+    local old = pg:FindFirstChild("RXHubLoading")
+    if old then old:Destroy() end
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "RXHubLoading"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 999
+    local box = Instance.new("Frame")
+    box.Size = UDim2.fromOffset(320, 112)
+    box.Position = UDim2.new(0.5, -160, 0.5, -56)
+    box.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+    box.BorderSizePixel = 0
+    box.Parent = sg
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 12)
+    local stroke = Instance.new("UIStroke", box)
+    stroke.Color = Color3.fromRGB(90, 110, 255)
+    stroke.Transparency = 0.4
+    local function label(y, h, size, color, font)
+        local t = Instance.new("TextLabel")
+        t.BackgroundTransparency = 1
+        t.Position = UDim2.fromOffset(16, y)
+        t.Size = UDim2.new(1, -32, 0, h)
+        t.Font = font or Enum.Font.Gotham
+        t.TextSize = size
+        t.TextColor3 = color
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.Text = ""
+        t.Parent = box
+        return t
+    end
+    local title = label(12, 20, 16, Color3.new(1, 1, 1), Enum.Font.GothamBold)
+    title.Text = "RX HUB  " .. tostring(CFG.VERSION or "")
+    Loader.step = label(38, 16, 12, Color3.fromRGB(170, 170, 190))
+    Loader.step.Text = "Preparando..."
+    local bg = Instance.new("Frame")
+    bg.Position = UDim2.fromOffset(16, 64)
+    bg.Size = UDim2.new(1, -32, 0, 8)
+    bg.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+    bg.BorderSizePixel = 0
+    bg.Parent = box
+    Instance.new("UICorner", bg).CornerRadius = UDim.new(1, 0)
+    Loader.bar = Instance.new("Frame")
+    Loader.bar.Size = UDim2.fromScale(0, 1)
+    Loader.bar.BackgroundColor3 = Color3.fromRGB(90, 110, 255)
+    Loader.bar.BorderSizePixel = 0
+    Loader.bar.Parent = bg
+    Instance.new("UICorner", Loader.bar).CornerRadius = UDim.new(1, 0)
+    Loader.pct = label(80, 16, 12, Color3.fromRGB(120, 120, 140))
+    Loader.pct.Text = "0%"
+    sg.Parent = pg
+    Loader.gui = sg
+end)
+function Loader.set(text, frac)
+    pcall(function()
+        if Loader.step then Loader.step.Text = text end
+        if Loader.bar then
+            game:GetService("TweenService"):Create(Loader.bar, TweenInfo.new(0.35),
+                {Size = UDim2.fromScale(math.clamp(frac, 0, 1), 1)}):Play()
+        end
+        if Loader.pct then Loader.pct.Text = math.floor(frac * 100 + 0.5) .. "%" end
+    end)
+end
+function Loader.finish(failed)
+    pcall(function()
+        if not Loader.gui then return end
+        if failed then
+            Loader.set("Parou com erro - veja hub_log.txt (log copiado)", Loader.done / Loader.total)
+            if Loader.bar then Loader.bar.BackgroundColor3 = Color3.fromRGB(230, 70, 70) end
+            task.delay(10, function() pcall(function() Loader.gui:Destroy() end) end)
+        else
+            Loader.set("Pronto!", 1)
+            task.delay(0.8, function() pcall(function() Loader.gui:Destroy() end) end)
+        end
+    end)
+end
+task.wait(1.5) -- deixa o jogo respirar antes de comecar
+
 local function stage(name, fn)
     if loadFailed then
         return false
     end
+    Loader.done += 1
+    Loader.set("Carregando: " .. name, (Loader.done - 1) / Loader.total)
+    if SKIP[name] then
+        log("PULADO (derrubou o jogo antes): " .. name)
+        Loader.set("Pulado: " .. name, Loader.done / Loader.total)
+        return true
+    end
 
     log("Carregando: " .. name)
+    setPhase(name, false)
     if writefile then pcall(writefile, "hub_log.txt", logBuffer) end -- grava antes de rodar a etapa
     task.wait(CFG.STAGE_DELAY)
 
@@ -212,6 +343,7 @@ local function stage(name, fn)
 
     if ok then
         log("OK: " .. name)
+        Loader.set("OK: " .. name, Loader.done / Loader.total)
     else
         loadFailed = true
         log("ERRO em " .. name .. ": " .. tostring(err))
@@ -1421,6 +1553,256 @@ local function mobBodies(obj)
     return bodies
 end
 
+-- VIDA DO MOB: procura em todo lugar que um jogo costuma guardar
+--  1) Humanoid (Health/MaxHealth)
+--  2) atributos (Health, HP, Vida, CurrentHealth... e Max*)
+--  3) NumberValue/IntValue com esses nomes
+--  4) barra de vida em cima do mob (BillboardGui): texto "12/30", "HP: 12" ou a largura da barra
+-- devolve hp, max, de onde veio (ou nil)
+local HP_KEYS = {"health", "hp", "vida", "currenthealth", "curhealth", "hitpoints"}
+local HP_MAX_KEYS = {"maxhealth", "maxhp", "maxvida", "healthmax", "max_health"}
+local function keyIs(k, list)
+    local l = tostring(k):lower():gsub("[%s_]", "")
+    for _, w in ipairs(list) do
+        if l == w:gsub("_", "") then return true end
+    end
+    return false
+end
+
+Move.hpCache = setmetatable({}, {__mode = "k"})
+Move.hpMax = setmetatable({}, {__mode = "k"}) -- vida maxima calculada pelos golpes: [mob] = valor
+Move.dmgSum = setmetatable({}, {__mode = "k"}) -- dano total confirmado em cada mob
+
+-- NO ABOVE: a vida do mob fica na barra em cima dele:
+-- <mob>.Health (BillboardGui) .Bar (Frame) -> largura da barra = % de vida.
+-- (o Humanoid dos esqueletos fica sempre cheio; a vida de verdade e a da barra)
+Move.bbCache = setmetatable({}, {__mode = "k"})
+Move.adornMap = {t = 0, map = {}}
+-- todas as barras "Health" do mapa (lista mantida por evento, sem varrer o mapa toda hora)
+Move.hbIndex = nil
+function Move.hbAdd(d)
+    if d:IsA("BillboardGui") and (d.Name == "Health" or d.Name == "HealthBar" or d.Name == "HP") then
+        Move.hbIndex[d] = true
+    end
+end
+function Move.hbPos(bb)
+    local a = bb.Adornee or bb.Parent
+    if not a then return nil end
+    if a:IsA("BasePart") then return a.Position end
+    if a:IsA("Model") then
+        local ok, cf = pcall(a.GetPivot, a)
+        if ok and cf then return cf.Position end
+    end
+    if a:IsA("Attachment") then return a.WorldPosition end
+    return nil
+end
+function Move.nearestHealthBar(obj)
+    if not Move.hbIndex then
+        Move.hbIndex = setmetatable({}, {__mode = "k"})
+        for _, d in ipairs(Workspace:GetDescendants()) do Move.hbAdd(d) end
+        connect(Workspace.DescendantAdded, function(d) pcall(Move.hbAdd, d) end)
+    end
+    local p = getMobPos(obj)
+    if not p then return nil end
+    local best, bestD = nil, 8
+    for bb in pairs(Move.hbIndex) do
+        if bb.Parent and bb:FindFirstChild("Bar", true) then
+            local bp = Move.hbPos(bb)
+            if bp then
+                local d = (Vector3.new(bp.X, 0, bp.Z) - Vector3.new(p.X, 0, p.Z)).Magnitude
+                if d < bestD and math.abs(bp.Y - p.Y) < 12 then best, bestD = bb, d end
+            end
+        else
+            Move.hbIndex[bb] = nil
+        end
+    end
+    return best
+end
+function Move.adornedBar(obj)
+    local A = Move.adornMap
+    if os.clock() - A.t > 2 then
+        A.t = os.clock()
+        A.map = {}
+        local pg = player and player:FindFirstChildOfClass("PlayerGui")
+        if pg then
+            for _, d in ipairs(pg:GetDescendants()) do
+                if d:IsA("BillboardGui") and d.Adornee and d:FindFirstChild("Bar", true) then
+                    local m = d.Adornee:IsA("Model") and d.Adornee or d.Adornee:FindFirstAncestorOfClass("Model")
+                    if m then A.map[m] = d end
+                end
+            end
+        end
+    end
+    return A.map[obj]
+end
+function Move.healthBar(obj)
+    -- guarda onde esta a barra (procurar dentro do mob toda hora pesa)
+    local c = Move.bbCache[obj]
+    local bb = c and c.bb
+    if c and c.near and os.clock() - c.t > 1 then bb = nil end -- barra achada por perto: confere de novo
+    if not (bb and bb.Parent) then
+        if c and not c.bb and os.clock() - c.t < 3 then return nil end
+        bb = obj:FindFirstChild("Health")
+        if not (bb and bb:IsA("BillboardGui")) then
+            bb = nil
+            for _, d in ipairs(obj:GetDescendants()) do
+                if d:IsA("BillboardGui") and (d.Name == "Health" or d:FindFirstChild("Bar", true)) then bb = d break end
+            end
+        end
+        -- barra no "pai" do mob: Workspace.Ruins.Guardians.<Mob>.Health (do lado do modelo)
+        if not bb and obj.Parent and obj.Parent ~= Workspace then
+            local h = obj.Parent:FindFirstChild("Health")
+            if h and h:IsA("BillboardGui") then bb = h end
+        end
+        -- barra que fica fora do mob (PlayerGui) presa nele pelo Adornee
+        if not bb then bb = Move.adornedBar(obj) end
+        -- copia visual (Workspace.EnemyViews): usa a barra "Health" mais perto do mob
+        local near = false
+        if not bb then bb = Move.nearestHealthBar(obj); near = bb ~= nil end
+        Move.bbCache[obj] = {bb = bb, t = os.clock(), near = near}
+    end
+    if not bb then return nil end
+    local bar = bb:FindFirstChild("Bar", true)
+    if not (bar and bar:IsA("GuiObject")) then return nil end
+    -- barra com preenchimento dentro (Fill) ou a propria barra encolhendo
+    local function fracOf(g)
+        local sc = g.Size.X.Scale
+        if sc > 0 and sc <= 1.001 then return sc end
+        -- barra em pixels: compara com o tamanho de quem esta por fora
+        local parent = g.Parent
+        local full = parent and parent.AbsoluteSize and parent.AbsoluteSize.X or 0
+        if full > 0 and g.AbsoluteSize.X >= 0 then return g.AbsoluteSize.X / full end
+        if sc == 0 and g.Size.X.Offset == 0 then return 0 end -- barra vazia de verdade
+        return nil -- nao da para saber: nao conta como morto
+    end
+    local fill
+    for _, ch in ipairs(bar:GetChildren()) do
+        if ch:IsA("Frame") or ch:IsA("ImageLabel") then fill = ch break end
+    end
+    local frac = (fill and fracOf(fill)) or fracOf(bar)
+    return frac and math.clamp(frac, 0, 1) or nil
+end
+
+function Move.mobHealth(obj)
+    local c = Move.hpCache[obj]
+    if c and os.clock() - c.t < 0.2 then return c.hp, c.max, c.src end
+    local hp, max, src
+    pcall(function()
+        -- 0) barra de vida do Above (mais confiavel)
+        local frac = Move.healthBar(obj)
+        if frac then
+            -- vida maxima = dano que voce deu / quanto da barra sumiu
+            local dealt = Move.dmgSum[obj]
+            if not Move.hpMax[obj] and dealt and dealt > 0 and frac < 0.97 then
+                Move.hpMax[obj] = dealt / (1 - frac)
+                Move.hpMaxByName = Move.hpMaxByName or {}
+                Move.hpMaxByName[obj.Name] = Move.hpMaxByName[obj.Name] or Move.hpMax[obj]
+            end
+            local m = Move.hpMax[obj] or (Move.hpMaxByName and Move.hpMaxByName[obj.Name])
+                or CFG.MOB_HP[obj.Name]
+            if m then
+                hp, max, src = frac * m, m, "barra"
+            else
+                hp, max, src = frac * 100, 100, "barra (%)"
+            end
+            return
+        end
+        -- 1) Humanoid (nos esqueletos do Above ele e so visual: fica 100/100 caido)
+        local hum = obj:FindFirstChildWhichIsA("Humanoid", true)
+        local fakeHum = hum and hum.Health >= hum.MaxHealth
+            and (obj:IsDescendantOf(Workspace:FindFirstChild("EnemyViews") or obj)
+                or obj:IsDescendantOf(Workspace:FindFirstChild("Ruins") or obj)
+                or hum:GetState() == Enum.HumanoidStateType.FallingDown)
+        if hum and not fakeHum then
+            hp, max, src = hum.Health, hum.MaxHealth, "Humanoid"
+            return
+        end
+        -- 1b) pelos golpes confirmados (DamageDealt)
+        if fakeHum then
+            local dealt = Move.dmgSum[obj] or 0
+            local m = Move.hpMaxByName and Move.hpMaxByName[obj.Name]
+            if m and m > 0 then
+                hp, max, src = math.max(m - dealt, 0), m, "golpes"
+            else
+                hp, max, src = nil, nil, nil
+                Move.dmgOnly = Move.dmgOnly or setmetatable({}, {__mode = "k"})
+                Move.dmgOnly[obj] = dealt
+            end
+            return
+        end
+        -- 2) e 3) atributos e valores no proprio mob e ate 2 niveis abaixo
+        local list = {obj}
+        for _, d in ipairs(obj:GetChildren()) do
+            table.insert(list, d)
+            for _, d2 in ipairs(d:GetChildren()) do table.insert(list, d2) end
+        end
+        for _, inst in ipairs(list) do
+            for k, v in pairs(inst:GetAttributes()) do
+                if type(v) == "number" then
+                    if keyIs(k, HP_MAX_KEYS) then max = max or v
+                    elseif keyIs(k, HP_KEYS) and not hp then hp, src = v, "atributo " .. k end
+                end
+            end
+            if (inst:IsA("NumberValue") or inst:IsA("IntValue")) then
+                if keyIs(inst.Name, HP_MAX_KEYS) then max = max or inst.Value
+                elseif keyIs(inst.Name, HP_KEYS) and not hp then hp, src = inst.Value, "valor " .. inst.Name end
+            end
+        end
+        if hp then return end
+        -- 4) barra de vida em cima do mob
+        for _, g in ipairs(obj:GetDescendants()) do
+            if g:IsA("TextLabel") and g.Text ~= "" then
+                local a, b = g.Text:match("(%d+%.?%d*)%s*/%s*(%d+%.?%d*)")
+                if a then
+                    hp, max, src = tonumber(a), tonumber(b), "barra (texto)"
+                    return
+                end
+                local n = g.Text:lower():match("hp%s*:?%s*(%d+%.?%d*)")
+                if n then
+                    hp, src = tonumber(n), "barra (texto)"
+                    return
+                end
+            elseif g:IsA("Frame") then
+                local n = g.Name:lower()
+                if (n:find("health", 1, true) or n:find("hp", 1, true) or n:find("fill", 1, true))
+                    and g.Parent and g.Parent:IsA("GuiObject") then
+                    hp, max, src = math.floor(g.Size.X.Scale * 100 + 0.5), 100, "barra (%)"
+                    return
+                end
+            end
+        end
+    end)
+    Move.hpCache[obj] = {t = os.clock(), hp = hp, max = max, src = src}
+    return hp, max, src
+end
+
+-- vida maxima conhecida (do relatorio: dano total ate morrer). E corrigida sozinha pela barra.
+CFG.MOB_HP = {SkeletonKnight = 978, Skeleton = 665, SkeletonArcher = 231}
+
+-- texto curto para o status: "HP 12/30 (40%)"
+function Move.hpText(obj)
+    local hp, max, src = Move.mobHealth(obj)
+    if not hp then
+        local d = Move.dmgSum[obj]
+        if d and d > 0 then
+            return string.format("  •  dano %d (vida máx. aprende no 1º kill)", math.floor(d + 0.5))
+        end
+        return ""
+    end
+    if src == "golpes" then
+        return string.format("  •  HP ~%d/%d (%d%%)", math.floor(hp + 0.5), math.floor(max + 0.5),
+            math.floor(hp / max * 100 + 0.5))
+    end
+    if src == "barra (%)" then
+        return string.format("  •  HP %d%%", math.floor(hp + 0.5))
+    end
+    if max and max > 0 then
+        return string.format("  •  HP %d/%d (%d%%)", math.floor(hp + 0.5), math.floor(max + 0.5),
+            math.floor(hp / max * 100 + 0.5))
+    end
+    return string.format("  •  HP %d", math.floor(hp + 0.5))
+end
+
 local function deadByStats(body)
     -- Humanoid (procura em qualquer nivel)
     local humanoid = body:FindFirstChildWhichIsA("Humanoid", true)
@@ -1455,6 +1837,34 @@ end
 local function isAlive(obj)
     if not obj.Parent or not obj:IsDescendantOf(Workspace) then
         return false
+    end
+    -- vida detectada (barra do Above, Humanoid, atributo ou valor) chegou a zero
+    local frac = Move.healthBar(obj)
+    if frac and frac <= 0.001 then
+        return false
+    end
+    local hp, _, hpSrc = Move.mobHealth(obj)
+    if hp and hp <= 0 and hpSrc ~= "golpes" then -- vida pelos golpes e estimativa: nao conta como morto
+        return false
+    end
+    -- CORPO: compara com como o mob era quando foi visto vivo pela primeira vez
+    Move.seen = Move.seen or setmetatable({}, {__mode = "k"})
+    local first = Move.seen[obj]
+    if not first then
+        first = {parent = obj.Parent, bar = Move.healthBar(obj) ~= nil,
+            hum = obj:FindFirstChildWhichIsA("Humanoid", true) ~= nil,
+            root = obj:FindFirstChild("HumanoidRootPart") ~= nil}
+        Move.seen[obj] = first
+    else
+        if obj.Parent ~= first.parent then return false end -- foi para outra pasta (corpos/lixo)
+        if first.bar then
+            local c = Move.bbCache[obj]
+            if not (c and c.bb and c.bb.Parent) and not obj:FindFirstChild("Health", true) then
+                return false -- a barra de vida sumiu = morreu
+            end
+        end
+        if first.hum and not obj:FindFirstChildWhichIsA("Humanoid", true) then return false end
+        if first.root and not obj:FindFirstChild("HumanoidRootPart") then return false end
     end
     -- o servidor ja avisou que morreu (o corpo fica no chao)
     if Move.dead and Move.dead[obj] then
@@ -1668,6 +2078,28 @@ function Equip.listen()
             log("   escutando " .. name)
         end
     end
+    -- O servidor manda o inventario/equipamento quando voce ENTRA no jogo; o hub carrega
+    -- depois e perdia esse aviso (dai nao achava espada nem cetro para equipar).
+    -- Pede de novo (RequestSync) e segura o slot Weapon uma vez para o jogo responder.
+    task.spawn(function()
+        for attempt = 1, 4 do
+            task.wait(attempt == 1 and 2 or 12)
+            if unloaded then return end
+            local hasData = type(Equip.equipment) == "table" or next(Equip.lastPayload or {}) ~= nil
+            if hasData then
+                if attempt > 1 then log("Equipamento: dados recebidos do servidor") end
+                return
+            end
+            log("Equipamento: sem dados do inventario, pedindo ao servidor (tentativa " .. attempt .. ")")
+            local sync = getRemote("RequestSync")
+            if sync then pcall(function() Console.fire(sync) end) end
+            task.wait(1)
+            local slot = getRemote("RequestEquipSlot")
+            if slot and Equip.heldCategory == nil then
+                pcall(function() Console.fire(slot, "Weapon") end)
+            end
+        end
+    end)
 end
 
 ----------------------------------------------------------------
@@ -1765,7 +2197,8 @@ Equip.farmNextHold = 0
 Equip.ownedCache = {}
 
 function Equip.catOf(kind)
-    return kind == "pickaxe" and "Pickaxe" or "Axe"
+    if kind == "pickaxe" or kind == "hammer" then return "Pickaxe" end -- Toy Hammer fica no slot Pickaxe
+    return "Axe"
 end
 
 -- machado/picareta que voce tem (guardado por 10 s, a busca e pesada)
@@ -1857,8 +2290,10 @@ function Equip.weaponEquip(kind)
                 Equip.noWeaponWarned = now
                 log("Combate: nenhum(a) " .. label .. " encontrado(a) (slot Weapon: " .. tostring(cur) .. ")")
             end
-            -- usa o que estiver no slot mesmo
-            if cur and Equip.heldCategory ~= "Weapon" and now >= Equip.farmNextHold then
+            -- usa o que estiver no slot mesmo. Sem dados do slot (o hub carregou depois do aviso
+            -- do servidor), segura o slot Weapon assim mesmo: o jogo responde EquippedChanged
+            -- com o nome da arma e dai ele troca para a certa se precisar.
+            if Equip.heldCategory ~= "Weapon" and now >= Equip.farmNextHold then
                 Equip.farmNextHold = now + 1.0
                 local r = getRemote("RequestEquipSlot")
                 if r then pcall(function() Console.fire(r, "Weapon") end) end
@@ -1886,10 +2321,38 @@ function Equip.weaponEquip(kind)
     return {Name = cur}, false
 end
 
+-- sistema antigo: Tool na mochila (Backpack) -> humanoid:EquipTool
+function Equip.backpackEquip(kind, character, humanoid)
+    if not character or not humanoid then return nil end
+    for _, t in ipairs(character:GetChildren()) do
+        if t:IsA("Tool") and CFG.toolMatches(kind, t.Name) then
+            return t, true
+        end
+    end
+    local bp = player:FindFirstChildOfClass("Backpack")
+    if not bp then return nil end
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") and CFG.toolMatches(kind, t.Name) then
+            pcall(function() humanoid:EquipTool(t) end)
+            return t, false
+        end
+    end
+    return nil
+end
+
 local function ensureSword(character, humanoid)
     -- auto farm de recursos: machado e picareta (RequestSetEquipment + RequestEquipSlot)
     if CFG.EQUIP_KIND == "axe" or CFG.EQUIP_KIND == "pickaxe" then
         return Equip.farmEquip(CFG.EQUIP_KIND)
+    end
+    local kind = weaponMode == "scepter" and "scepter" or (weaponMode == "hammer" and "hammer" or "sword")
+    local bt, bok = Equip.backpackEquip(kind, character, humanoid)
+    if bt then
+        return bt, bok
+    end
+    -- Toy Hammer: picareta -> RequestSetEquipment("Pickaxe", ...) + RequestEquipSlot("Pickaxe")
+    if kind == "hammer" then
+        return Equip.farmEquip("hammer")
     end
     -- combate: espada ou cetro no slot "Weapon"
     return Equip.weaponEquip(weaponMode == "scepter" and "scepter" or "sword")
@@ -2045,16 +2508,83 @@ function Move.listenKills()
     if not folder then return end
     local dmg = folder:FindFirstChild("DamageDealt")
     if dmg then
-        connect(dmg.OnClientEvent, function(pos, amount, killed)
-            if killed == true then pcall(Move.markDeadNear, pos, "golpe final") end
+        connect(dmg.OnClientEvent, function(pos, amount, killed, ...)
+            local rest = {...}
+            pcall(Move.learn.onDamage, pos, amount)
+            -- guarda os ultimos avisos de dano (vai no relatorio de vida)
+            pcall(function()
+                Move.dmgLog = Move.dmgLog or {}
+                local extra = {}
+                for _, a in ipairs(rest) do table.insert(extra, tostring(a)) end
+                table.insert(Move.dmgLog, string.format("%.1fs pos=%s dano=%s morreu=%s alvo=%s %s", os.clock(),
+                    typeof(pos) == "Vector3" and string.format("(%.0f,%.0f,%.0f)", pos.X, pos.Y, pos.Z) or tostring(pos),
+                    tostring(amount), tostring(killed), currentTarget and currentTarget:GetFullName() or "nenhum",
+                    table.concat(extra, " ")))
+                if #Move.dmgLog > 15 then table.remove(Move.dmgLog, 1) end
+            end)
+            -- VIDA PELOS GOLPES: os esqueletos (Workspace.EnemyViews) nao tem barra e o Humanoid
+            -- fica sempre 100/100. Soma o dano que o servidor confirma em cada mob.
+            pcall(function()
+                local t = currentTarget
+                if not (t and typeof(pos) == "Vector3" and type(amount) == "number" and amount > 0) then return end
+                local tp = getMobPos(t)
+                if not tp or (tp - pos).Magnitude > 12 then return end
+                Move.dmgSum[t] = (Move.dmgSum[t] or 0) + amount
+                Move.hpCache[t] = nil
+                if killed == true then
+                    -- vida total do tipo de mob = tudo que levou ate morrer
+                    local total = Move.dmgSum[t]
+                    Move.hpMaxByName = Move.hpMaxByName or {}
+                    local old = Move.hpMaxByName[t.Name]
+                    Move.hpMaxByName[t.Name] = old and math.max(total, old * 0.5 + total * 0.5) or total
+                end
+            end)
+            pcall(function()
+                if typeof(pos) == "Vector3" and currentTarget then
+                    local tp = getMobPos(currentTarget)
+                    if tp and (tp - pos).Magnitude < 12 then
+                        Move.lastDmg = Move.lastDmg or setmetatable({}, {__mode = "k"})
+                        Move.lastDmg[currentTarget] = os.clock()
+                    end
+                end
+            end)
+            if killed == true then
+                pcall(Move.markDeadNear, pos, "golpe final")
+                return
+            end
+            -- calcula a vida maxima: dano do golpe / quanto a barra diminuiu
+            pcall(function()
+                local target = currentTarget
+                if not (target and typeof(pos) == "Vector3" and type(amount) == "number" and amount > 0) then return end
+                local tp = getMobPos(target)
+                if not tp or (tp - pos).Magnitude > 12 then return end
+                local before = Move.healthBar(target)
+                if not before then return end
+                task.delay(0.35, function()
+                    local after = Move.healthBar(target)
+                    if after and before - after > 0.004 then
+                        local est = amount / (before - after)
+                        local old = Move.hpMax[target]
+                        Move.hpMax[target] = old and (old * 0.6 + est * 0.4) or est
+                        -- mesmo tipo de mob costuma ter a mesma vida: guarda pelo nome
+                        Move.hpMaxByName = Move.hpMaxByName or {}
+                        Move.hpMaxByName[target.Name] = Move.hpMax[target]
+                        Move.hpCache[target] = nil
+                    end
+                end)
+            end)
         end)
     end
     local snd = folder:FindFirstChild("WorldSound")
     if snd then
-        connect(snd.OnClientEvent, function(name, pos)
-            if type(name) == "string" and name:find("Death", 1, true) then
-                pcall(Move.markDeadNear, pos, "som de morte")
+        connect(snd.OnClientEvent, function(...)
+            local death, pos = false, nil
+            for _, a in ipairs({...}) do
+                if type(a) == "string" and (a:find("Death", 1, true) or a:find("Die", 1, true)) then death = true end
+                if typeof(a) == "Vector3" then pos = pos or a end
+                if typeof(a) == "CFrame" then pos = pos or a.Position end
             end
+            if death then pcall(Move.markDeadNear, pos, "som de morte") end
         end)
     end
 end
@@ -2102,7 +2632,11 @@ local function pickTarget(root)
         if obj.Parent and selectedMobs[mobNameOf(obj) or ""] and not isIgnored(obj) then
             local pos = getMobPos(obj)
             if pos then
-                local d = (pos - root.Position).Magnitude
+                -- distancia real de andar: no chao conta normal, altura conta mais
+                -- (mob la em cima costuma precisar de volta grande)
+                local dy = math.abs(pos.Y - root.Position.Y)
+                local flatD = Vector3.new(pos.X - root.Position.X, 0, pos.Z - root.Position.Z).Magnitude
+                local d = flatD + (dy > 4 and (dy - 4) * 1.5 or 0)
                 if inRange(d) and (not bestDist or d < bestDist) then
                     -- checagem completa so para quem pode virar o alvo
                     if obj == current or isAlive(obj) then
@@ -2116,7 +2650,12 @@ local function pickTarget(root)
     -- troca sempre que outro estiver mais perto (2 studs de folga para nao ficar trocando)
     if current and best and best ~= current then
         local cpos = getMobPos(current)
-        local cd = cpos and (cpos - root.Position).Magnitude or math.huge
+        local cd = math.huge
+        if cpos then
+            local dy = math.abs(cpos.Y - root.Position.Y)
+            cd = Vector3.new(cpos.X - root.Position.X, 0, cpos.Z - root.Position.Z).Magnitude
+                + (dy > 4 and (dy - 4) * 1.5 or 0)
+        end
         if inRange(cd) and bestDist + 2 >= cd then
             best = current
         end
@@ -2164,7 +2703,7 @@ local function computePath(root, goal)
                 partial = path:GetWaypoints() -- chega o mais perto possivel, se nada der
             end
             local tries = 0
-            for _, r in ipairs({3, 6, 9}) do
+            for _, r in ipairs({4, 8}) do
                 for k = 0, 7 do
                     local a = k * math.pi / 4
                     for _, up in ipairs({0, 3}) do
@@ -2173,9 +2712,9 @@ local function computePath(root, goal)
                         status = try(goal + Vector3.new(math.cos(a) * r, up, math.sin(a) * r))
                         if status == Enum.PathStatus.Success then break end
                     end
-                    if status == Enum.PathStatus.Success or tries >= 18 then break end
+                    if status == Enum.PathStatus.Success or tries >= 8 then break end
                 end
-                if status == Enum.PathStatus.Success or tries >= 18 then break end
+                if status == Enum.PathStatus.Success or tries >= 8 then break end
             end
         end
 
@@ -2193,6 +2732,17 @@ local function computePath(root, goal)
             if farmEnabled or Tree.enabled then
                 pcall(drawRoute, waypoints)
             end
+        elseif goal.Y < from.Y - 4 then
+            -- ALVO EMBAIXO sem rota: anda reto ate a beirada e desce (pula do muro/ponte)
+            local edge = Vector3.new(goal.X, from.Y, goal.Z)
+            waypoints = {
+                {Position = from, Action = Enum.PathWaypointAction.Walk},
+                {Position = from:Lerp(edge, 0.5), Action = Enum.PathWaypointAction.Walk},
+                {Position = goal, Action = Enum.PathWaypointAction.Walk},
+            }
+            wpIndex = 2
+            Move.dropDown = os.clock()
+            if farmEnabled then pcall(drawRoute, waypoints) end
         elseif partial and #partial > 1 then
             waypoints = partial
             wpIndex = 2
@@ -2284,6 +2834,123 @@ local function resetStuck()
     Stuck.detourUntil = 0
     Stuck.giveUp = false
     Stuck.checkT = 0
+    Stuck.climbTries = 0
+    Stuck.climbUntil = 0
+end
+
+
+-- PULO DE VERDADE: so "humanoid.Jump = true" as vezes nao pula neste jogo.
+-- Usa os tres jeitos: Jump, estado Jumping e a tecla Espaco (VirtualInputManager).
+function Move.doJump(humanoid)
+    if not humanoid then return end
+    local now = os.clock()
+    if now - (Move.lastRealJump or 0) < 0.22 then return end
+    Move.lastRealJump = now
+    Move.lastClimbJump = now
+    humanoid.Jump = true
+    pcall(function()
+        if humanoid.FloorMaterial ~= Enum.Material.Air then
+            humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end)
+    if VIM and not UIS:GetFocusedTextBox() then
+        task.spawn(function()
+            pcall(function()
+                VIM:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                task.wait(0.08)
+                VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+            end)
+        end)
+    end
+end
+
+
+-- altura da parede na frente (a partir do pe). nil = sem parede
+local wallHParams = RaycastParams.new()
+wallHParams.FilterType = Enum.RaycastFilterType.Exclude
+function Move.wallHeight(root, toward)
+    local dir = Vector3.new(toward.X - root.Position.X, 0, toward.Z - root.Position.Z)
+    if dir.Magnitude < 0.5 then return nil end
+    dir = dir.Unit * 3.5
+    local filter = {player.Character}
+    if routeFolder then table.insert(filter, routeFolder) end
+    if currentTarget then table.insert(filter, currentTarget) end
+    wallHParams.FilterDescendantsInstances = filter
+    local foot = root.Position.Y - 2.8
+    local function hits(h)
+        local r = Workspace:Raycast(Vector3.new(root.Position.X, foot + h, root.Position.Z), dir, wallHParams)
+        return r and r.Instance.CanCollide and math.abs(r.Normal.Y) < 0.6
+    end
+    if not hits(0.6) and not hits(1.6) then return nil end
+    local h = 1.6
+    while h < 16 do
+        h += 1
+        if not hits(h) then return h end
+    end
+    return 16 -- parede gigante
+end
+-- quanto o personagem consegue subir num pulo
+function Move.maxJump(humanoid)
+    local g = Workspace.Gravity > 0 and Workspace.Gravity or 196.2
+    local ok, v = pcall(function()
+        if humanoid.UseJumpPower then return humanoid.JumpPower ^ 2 / (2 * g) end
+        return humanoid.JumpHeight
+    end)
+    return (ok and v and v > 0) and v or 7.2
+end
+-- parede alta demais na frente da rota? marca o lugar e pede outra rota
+function Move.checkUnclimbable(humanoid, root, toward)
+    local now = os.clock()
+    if now - (Move.lastWallCheck or 0) < 0.5 then return Move.lastWallTall end
+    Move.lastWallCheck = now
+    local h = Move.wallHeight(root, toward)
+    local tall = h ~= nil and h > Move.maxJump(humanoid) + 0.8
+    Move.lastWallTall = tall
+    if tall then
+        local dir = Vector3.new(toward.X - root.Position.X, 0, toward.Z - root.Position.Z)
+        dir = dir.Magnitude > 0.1 and dir.Unit or Vector3.new(1, 0, 0)
+        -- contorna pelo lado e usa a rota larga (passa longe da parede)
+        Stuck.side = -Stuck.side
+        Stuck.detourDir = (dir:Cross(Vector3.yAxis).Unit * Stuck.side - dir * 0.5).Unit
+        Stuck.detourUntil = now + 1.2
+        Stuck.wideUntil = now + 12
+        log(string.format("Parede de %.0f studs (pulo alcança %.1f): procurando outra rota", h, Move.maxJump(humanoid)))
+        waypoints = nil
+        lastPathTime = 0
+        Stuck.noDirectUntil = now + 6
+        Stuck.climbTries = 99 -- nao insiste em escalar ali
+        Stuck.climbUntil = 0
+    end
+    return tall
+end
+
+-- ROTA SUBINDO (todo frame): o proximo ponto esta mais alto ou tem parede na frente
+-- com a rota indo para cima -> pula na hora, sem esperar ficar preso
+function Move.autoClimb(humanoid, root)
+    if not waypoints then return end
+    local floorY = root.Position.Y - 2.5
+    local wp = waypoints[wpIndex]
+    if not wp then return end
+    local up, upNext = wp.Position.Y - floorY, 0
+    for i = wpIndex, math.min(wpIndex + 2, #waypoints) do
+        upNext = math.max(upNext, waypoints[i].Position.Y - floorY)
+    end
+    local flat = Vector3.new(wp.Position.X - root.Position.X, 0, wp.Position.Z - root.Position.Z).Magnitude
+    local wall = wallAhead(root, wp.Position)
+    -- so mede a parede quando a rota sobe (andar raspando numa parede nao conta)
+    if wall and upNext > 1.6 and Move.checkUnclimbable(humanoid, root, wp.Position) then return end
+    local slow = root.AssemblyLinearVelocity and Vector3.new(root.AssemblyLinearVelocity.X, 0,
+        root.AssemblyLinearVelocity.Z).Magnitude < 4
+    -- descendo e tem mureta na frente: pula por cima dela
+    local lastWp = waypoints[#waypoints]
+    local goingDown = lastWp and lastWp.Position.Y < floorY - 3
+    if wp.Action == Enum.PathWaypointAction.Jump
+        or (goingDown and wall)
+        or (up > 1.6 and flat < 5)
+        or (wall and upNext > 0.8)
+        or (slow and upNext > 1.5 and flat < 8) then
+        Move.doJump(humanoid)
+    end
 end
 
 local function checkStuck(humanoid, root, goal)
@@ -2299,6 +2966,15 @@ local function checkStuck(humanoid, root, goal)
     if now - Stuck.checkT < CFG.STUCK_CHECK then
         return
     end
+    -- SUBINDO: ganhou altura = esta andando (escada, rampa, plataforma)
+    local rose = root.Position.Y - Stuck.checkPos.Y
+    if rose > 1 then
+        Stuck.checkT, Stuck.checkPos = now, root.Position
+        Stuck.lastLeft = nil
+        Stuck.climbTries = 0
+        Stuck.level = math.max(Stuck.level - 1, 0)
+        return
+    end
 
     local moved = Vector3.new(root.Position.X - Stuck.checkPos.X, 0, root.Position.Z - Stuck.checkPos.Z).Magnitude
     local left = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z).Magnitude
@@ -2309,9 +2985,27 @@ local function checkStuck(humanoid, root, goal)
     -- preso = nao andou, OU esta raspando numa parede sem chegar mais perto do objetivo
     local scraping = progress < 0.5 and wallAhead(root, Stuck.moveGoal or goal)
     if left < 4 or (moved >= CFG.STUCK_MOVE and not scraping) then
+        Stuck.climbTries = 0 -- andando normal: acabou a escalada
         if moved >= CFG.STUCK_MOVE * 2 and progress > 1 then
             Stuck.level = math.max(Stuck.level - 1, 0)
         end
+        return
+    end
+
+    -- ROTA INDO PARA CIMA: em vez de largar a rota e contornar, insiste pulando
+    -- para o proximo ponto (so desiste do jeito normal depois de varias tentativas)
+    local wp = waypoints and waypoints[wpIndex]
+    local floorY = root.Position.Y - 2.5
+    local climbing = (wp and wp.Position.Y - floorY > 1.6)
+        or (waypoints and waypoints[wpIndex + 1] and waypoints[wpIndex + 1].Position.Y - floorY > 1.5)
+    if climbing and (Stuck.climbTries or 0) < 4
+        and not Move.checkUnclimbable(humanoid, root, (wp and wp.Position) or goal) then
+        Stuck.climbTries = (Stuck.climbTries or 0) + 1
+        Stuck.climbUntil = now + 1.4
+        -- tentativas pares: pula um pouco para o lado (acha a beira do degrau)
+        Stuck.climbSide = (Stuck.climbTries % 2 == 0) and ((Stuck.climbTries % 4 == 0) and 1 or -1) or 0
+        Move.doJump(humanoid)
+        log("Rota subindo: escalando pulando (tentativa " .. Stuck.climbTries .. ")")
         return
     end
 
@@ -2379,7 +3073,35 @@ function Move.faceSmooth(root, targetPos, rate)
     root.CFrame = root.CFrame:Lerp(goal, rate or 0.25)
 end
 
+-- ESCALAR: destino mais alto que voce -> pula degraus/beiradas na frente
+-- (raio na canela bate em algo e o raio na altura da cabeca esta livre = da para subir)
+local climbParams = RaycastParams.new()
+climbParams.FilterType = Enum.RaycastFilterType.Exclude
+function Move.climbAssist(humanoid, root, goal)
+    local up = goal.Y - root.Position.Y
+    if up < 1.5 then return end
+    local now = os.clock()
+    if now - (Move.lastClimbJump or 0) < 0.35 then return end
+    local flat = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
+    if flat.Magnitude < 0.3 then return end
+    local dir = flat.Unit
+    local filter = {player.Character}
+    if routeFolder then table.insert(filter, routeFolder) end
+    if currentTarget then table.insert(filter, currentTarget) end
+    climbParams.FilterDescendantsInstances = filter
+    local low = Workspace:Raycast(root.Position + Vector3.new(0, -1.6, 0), dir * 3.5, climbParams)
+    local high = Workspace:Raycast(root.Position + Vector3.new(0, 3.2, 0), dir * 3.5, climbParams)
+    local jump = (low and not high)
+    -- logo embaixo do alvo e ele esta acima: tenta pular ate ele
+    if not jump and flat.Magnitude < 8 and up > 3 then jump = true end
+    if jump then
+        Move.doJump(humanoid)
+    end
+end
+
 local function followPath(humanoid, root, goal)
+    pcall(Move.autoClimb, humanoid, root)
+    pcall(Move.climbAssist, humanoid, root, goal)
     checkStuck(humanoid, root, goal)
     if Stuck.giveUp then
         resetStuck()
@@ -2389,6 +3111,27 @@ local function followPath(humanoid, root, goal)
     end
 
     local now = os.clock()
+
+    -- escalando: anda direto para o ponto da rota pulando sem parar
+    if now < (Stuck.climbUntil or 0) then
+        local wp = waypoints and (waypoints[wpIndex] or waypoints[#waypoints])
+        local aim = wp and wp.Position or goal
+        local nextWp = waypoints and waypoints[wpIndex + 1]
+        if nextWp and nextWp.Position.Y > aim.Y then aim = nextWp.Position end
+        local flat = Vector3.new(aim.X - root.Position.X, 0, aim.Z - root.Position.Z)
+        if flat.Magnitude > 0.2 and (Stuck.climbSide or 0) ~= 0 then
+            local side = Vector3.new(-flat.Unit.Z, 0, flat.Unit.X) * Stuck.climbSide * 2.5
+            aim = aim + side
+        end
+        humanoid:MoveTo(aim)
+        Move.doJump(humanoid)
+        -- passou do ponto: proximo
+        if wp and Vector3.new(wp.Position.X - root.Position.X, 0, wp.Position.Z - root.Position.Z).Magnitude < 3.5
+            and math.abs(wp.Position.Y - (root.Position.Y - 2.5)) < 2.5 then
+            wpIndex += 1
+        end
+        return
+    end
 
     -- contornando o obstaculo
     if now < Stuck.detourUntil and Stuck.detourDir then
@@ -2414,7 +3157,9 @@ local function followPath(humanoid, root, goal)
         return
     end
 
-    if not computing and (not waypoints
+    local keepClimbRoute = waypoints and (Stuck.climbTries or 0) > 0 and (lastPathTarget - goal).Magnitude <= 6
+        and os.clock() - lastPathTime < 6
+    if not computing and not keepClimbRoute and (not waypoints
         or (lastPathTarget - goal).Magnitude > 6
         or os.clock() - lastPathTime > 1) then
         computePath(root, goal)
@@ -2432,8 +3177,15 @@ local function followPath(humanoid, root, goal)
 
     if wp then
         if wp.Action == Enum.PathWaypointAction.Jump then
-            humanoid.Jump = true
+            Move.doJump(humanoid)
         end
+        -- ROTA SUBINDO: escala pulando (degrau, caixa, plataforma)
+        local upWp = wp.Position.Y - (root.Position.Y - 2.5)
+        local flatWp = Vector3.new(wp.Position.X - root.Position.X, 0, wp.Position.Z - root.Position.Z).Magnitude
+        if upWp > 1.6 and flatWp < 5 then
+            Move.doJump(humanoid)
+        end
+        pcall(Move.climbAssist, humanoid, root, wp.Position)
         local nextWp = waypoints[wpIndex + 1]
         local aim = wp.Position
         if nextWp and wp.Action ~= Enum.PathWaypointAction.Jump then
@@ -2733,6 +3485,16 @@ local function attackTarget(character, humanoid, target, dist, label)
         dropTarget("tempo esgotado", 30)
         return
     end
+    -- batendo e o servidor nao confirma dano nenhum ha 5s (e ja confirmou antes neste mob
+    -- ou em outros): e corpo / ja morreu -> proximo
+    if K.target == target and (K.swings or 0) >= 5 and Move.lastDmg and next(Move.lastDmg) ~= nil
+        and not CFG.isBoss(mobNameOf(target) or "") then
+        local last = Move.lastDmg[target] or (targetStart > 0 and targetStart) or os.clock()
+        if os.clock() - last > 5 then
+            dropTarget("sem dano há 5s (morto)", 60)
+            return
+        end
+    end
 
     -- sempre com a melhor arma do modo na mao
     local tool, equippedOk = ensureSword(character, humanoid)
@@ -2753,11 +3515,16 @@ local function attackTarget(character, humanoid, target, dist, label)
             local holding, why = Move.holdFire(target)
             if holding then
                 lastMethod = why
+                local Ln = Move.learn
+                if Ln and Ln.on and os.clock() - (Ln.lastShot or 0) >= math.max(tonumber(Equip.cooldown) or 0.8, 0.5) then
+                    Ln.lastShot = os.clock()
+                    pcall(Ln.onAttack, target, dist, true)
+                end
                 if K.target == target then
                     K.swings = (K.swings or 0) + 0.05
                 end
-                setFarmStatus(string.format("%s %s (%.1f)\n%s | %s", label, target.Name, dist,
-                    tool and tool.Name or "cetro", lastMethod))
+                setFarmStatus(string.format("%s %s (%.1f)%s\n%s | %s", label, target.Name, dist,
+                    Move.hpText(target), tool and tool.Name or "cetro", lastMethod))
                 return
             end
             lastMethod = why
@@ -2771,11 +3538,16 @@ local function attackTarget(character, humanoid, target, dist, label)
     if os.clock() - lastAttack >= attackDelay and os.clock() >= (Move.attackRetryAt or 0) then
         local _, reachNow = Move.combatRanges(isMagic)
         -- espada: bate quando o mob estiver a ate X studs (configuravel); cetro: alcance da magia
-        local hitDist = isMagic and reachNow or math.max(CFG.SWORD_HIT_DIST, reachNow)
+        local hitDist = reachNow -- alcance fixo do mob (tabela CFG.MOB_TUNE)
+        -- espada sempre atacando: perto (ate SWORD_SPAM_DIST) ja conta como alcance
+        if CFG.SWORD_SPAM and not isMagic then
+            hitDist = math.max(hitDist, CFG.SWORD_SPAM_DIST)
+        end
         local sent, why = Move.combatAttack(target, dist <= hitDist, isMagic)
         lastMethod = why or (sent and "ataque enviado" or "ataque nao enviado")
         if sent then
             lastAttack = os.clock()
+            if Move.learn then pcall(Move.learn.onAttack, target, dist, isMagic) end
             if K.target == target and dist <= hitDist then
                 K.swings = (K.swings or 0) + 1
             end
@@ -2784,10 +3556,34 @@ local function attackTarget(character, humanoid, target, dist, label)
         end
     end
 
-    setFarmStatus(string.format("%s %s (%.1f)\n%s | %s",
-        label, target.Name, dist,
+    setFarmStatus(string.format("%s %s (%.1f)%s\n%s | %s",
+        label, target.Name, dist, Move.hpText(target),
         (tool and tool.Name or (isMagic and "sem cetro" or "sem espada")) .. equipNote,
         lastMethod))
+end
+
+-- LUTAR MONTADO: monta no cavalo (RequestMount) se estiver a pe, a cada 3s
+CFG.MOUNT_FIGHT = false
+function Move.isMounted(character, humanoid)
+    if humanoid and humanoid.SeatPart then return true end
+    for _, d in ipairs(character:GetChildren()) do
+        if d:IsA("Model") then
+            local n = d.Name:lower()
+            if n:find("horse", 1, true) or n:find("mount", 1, true) or n:find("cavalo", 1, true) then return true end
+        end
+    end
+    local ok, attr = pcall(function() return character:GetAttribute("Mounted") or humanoid:GetAttribute("Mounted") end)
+    return ok and attr == true
+end
+function Move.ensureMount(character, humanoid)
+    if not CFG.MOUNT_FIGHT or Move.isMounted(character, humanoid) then return end
+    if os.clock() - (Move.lastMountTry or 0) < 3 then return end
+    Move.lastMountTry = os.clock()
+    local remote = getRemote("RequestMount")
+    if remote then
+        pcall(function() remote:FireServer() end)
+        log("Lutar montado: pedindo o cavalo (RequestMount)")
+    end
 end
 
 local function farmStep()
@@ -2800,6 +3596,7 @@ local function farmStep()
         setFarmStatus("Aguardando personagem...")
         return
     end
+    pcall(Move.ensureMount, character, humanoid)
 
     -- passando pelo portal: espera o teleporte
     if os.clock() < Tree.portalWait then
@@ -2869,6 +3666,11 @@ local function farmStep()
     local offset = Vector3.new(root.Position.X - tpos.X, 0, root.Position.Z - tpos.Z)
     local centerDist = offset.Magnitude
     local away = centerDist > 0.1 and offset.Unit or Vector3.new(1, 0, 0)
+    local Ln = Move.learn
+    if Ln and Ln.repoTarget == target and Ln.repoAngle and Ln.repoAngle ~= 0 then
+        local a = math.rad(Ln.repoAngle)
+        away = Vector3.new(away.X * math.cos(a) - away.Z * math.sin(a), 0, away.X * math.sin(a) + away.Z * math.cos(a))
+    end
     local K = Move.kite
     local now = os.clock()
 
@@ -2893,9 +3695,17 @@ local function farmStep()
     local magicNow = isMagicMode()
     local keep, range = Move.combatRanges(magicNow)
     local desired = (keep + range) / 2
+    if not magicNow then
+        -- espada: para perto do comeco do alcance (no meio ficava longe e errava)
+        desired = math.max(1.5, keep + (range - keep) * 0.3)
+    end
     -- alvo num lugar ALTO (plataforma, telhado): com espada nao da para bater de baixo.
     -- Conta como "longe" e a rota vai ate a altura dele (pulando/subindo).
-    local elevated = not magicNow and (tpos.Y - root.Position.Y) > 5
+    -- ALVO EM OUTRA ALTURA (com espada nao da para bater):
+    --  em cima (plataforma, telhado) -> sobe; embaixo (voce em cima de muro/ponte) -> DESCE
+    local above = not magicNow and (tpos.Y - root.Position.Y) > 5
+    local below = not magicNow and (root.Position.Y - tpos.Y) > 4.5
+    local elevated = above or below
     local standPos = Vector3.new(
         tpos.X + away.X * (desired + K.radius),
         elevated and tpos.Y or root.Position.Y,
@@ -2934,16 +3744,19 @@ local function farmStep()
             dropTarget("preso no caminho", 30)
             return
         end
-        label = "Indo até"
+        label = below and "Descendo até" or (above and "Subindo até" or "Indo até")
     end
 
     -- sempre golpeia o alvo (perto ou indo ate ele)
-    if CFG.ALWAYS_SWING or dist <= range then
+    -- ESPADA SEMPRE ATACANDO: dentro de SWORD_SPAM_DIST studs fica batendo sem parar,
+    -- mesmo recuando, desviando ou chegando (cada golpe no ritmo da arma)
+    local spam = CFG.SWORD_SPAM and not magicNow and not elevated and dist <= CFG.SWORD_SPAM_DIST
+    if CFG.ALWAYS_SWING or dist <= range or spam then
         attackTarget(character, humanoid, target, dist, label)
     else
         ensureSword(character, humanoid)
-        setFarmStatus(string.format("%s %s (%.1f)%s", label, target.Name, dist,
-            sprinting and " - correndo" or ""))
+        setFarmStatus(string.format("%s %s (%.1f)%s%s", label, target.Name, dist,
+            Move.hpText(target), sprinting and " - correndo" or ""))
     end
 end
 
@@ -3028,7 +3841,7 @@ end
 -- ferramenta por nome do item
 function CFG.isPickName(name)
     local n = name:lower()
-    return n:find("pick", 1, true) ~= nil or n:find("picareta", 1, true) ~= nil
+    return n:find("pick", 1, true) ~= nil or n:find("picareta", 1, true) ~= nil or n:find("hammer", 1, true) ~= nil
 end
 function CFG.isScepterName(name)
     local n = name:lower()
@@ -3054,6 +3867,9 @@ end
 function CFG.toolMatches(kind, name)
     if kind == "sword" then
         return CFG.isSwordName(name)
+    elseif kind == "hammer" then
+        -- Toy Hammer: e uma picareta (slot Pickaxe)
+        return name:lower():find("hammer", 1, true) ~= nil
     elseif kind == "scepter" then
         return CFG.isScepterName(name)
     elseif kind == "axe" then
@@ -4180,6 +4996,7 @@ function Move.watchHealth(character)
         if lost <= 0 or not farmEnabled or hp <= 0 then
             return
         end
+        if Move.learn then pcall(Move.learn.onHurt, lost) end
         local K = Move.kite
         K.hits += 1
         K.retreatUntil = os.clock() + 0.7
@@ -4194,6 +5011,279 @@ function Move.watchHealth(character)
             Move.keepBox.Text = tostring(CFG.KEEP_DISTANCE)
         end
     end)
+end
+
+
+----------------------------------------------------------------
+-- AUTO APRENDER DISTANCIAS (por tipo de mob)
+--  * alcance do golpe: anota cada golpe com a distancia e se o servidor confirmou dano
+--    (DamageDealt). O alcance aprendido e a maior distancia que acerta >= 60% das vezes.
+--  * distancia segura: quando VOCE toma dano, anota a que distancia o mob estava.
+--    A distancia segura aprendida fica acima de quase todos os hits que voce tomou.
+--  Os valores vao sendo atualizados sozinhos, ficam salvos (RXHub_distancias.json)
+--  e o mini console mostra cada conta.
+----------------------------------------------------------------
+local Learn = {on = false, show = false, disabled = true, data = {}, log = {}, pending = {},
+    file = "RXHub_distancias.json", MIN_TRIES = 3, HIT_RATE = 0.6, MARGIN = 0.8}
+Move.learn = Learn
+
+pcall(function()
+    local ok, raw = pcall(readfile, Learn.file)
+    if ok and type(raw) == "string" and raw ~= "" then
+        local d = game:GetService("HttpService"):JSONDecode(raw)
+        if type(d) == "table" then
+            Learn.data = type(d.data) == "table" and d.data or {}
+            Learn.on = false -- auto aprender removido: valores fixos pelo relatorio
+        end
+    end
+end)
+
+function Learn.save()
+    if not writefile then return end
+    pcall(function()
+        writefile(Learn.file, game:GetService("HttpService"):JSONEncode({data = Learn.data, on = Learn.on}))
+    end)
+end
+
+function Learn.say(text)
+    table.insert(Learn.log, os.date("%H:%M:%S") .. "  " .. text)
+    while #Learn.log > 60 do table.remove(Learn.log, 1) end
+    if Learn.refresh then pcall(Learn.refresh) end
+end
+
+-- chave = tipo de mob + arma (espada e cetro aprendem separado)
+local function mobKey(obj, magic)
+    local name = obj and (mobNameOf and mobNameOf(obj)) or (obj and obj.Name) or "?"
+    if magic == nil then magic = weaponMode == "scepter" end
+    return name .. (magic and " (cetro)" or " (espada)")
+end
+
+function Learn.entry(name)
+    local e = Learn.data[name]
+    if not e then
+        e = {buckets = {}, taken = {}, reach = nil, safe = nil, attacks = 0, hits = 0, hurt = 0}
+        Learn.data[name] = e
+    end
+    return e
+end
+
+-- refaz as contas de um tipo de mob
+function Learn.recompute(name)
+    local e = Learn.entry(name)
+    -- alcance: maior distancia (de 1 em 1 stud) com acerto bom
+    local best
+    for b, st in pairs(e.buckets) do
+        local bn = tonumber(b)
+        if st.tries >= Learn.MIN_TRIES and st.hits / st.tries >= Learn.HIT_RATE then
+            if not best or bn > best then best = bn end
+        end
+    end
+    local oldReach, oldSafe = e.reach, e.safe
+    if best then e.reach = best + 0.5 end
+    -- distancia segura: acima de 90% dos hits que tomou + folga
+    if #e.taken >= 2 then
+        local t = table.clone(e.taken)
+        table.sort(t)
+        local p90 = t[math.max(1, math.ceil(#t * 0.9))]
+        e.safe = p90 + Learn.MARGIN
+    end
+    local note = ""
+    if e.reach and e.safe and e.safe >= e.reach - 0.5 then
+        -- nao da para bater sem levar: fica na beira do alcance
+        e.safe = math.max(0.5, e.reach - 0.5)
+        note = " (o mob acerta tão longe quanto você: fica na beira do alcance)"
+    end
+    if e.reach ~= oldReach or e.safe ~= oldSafe then
+        Learn.say(string.format("%s: alcance %s | segura %s%s", name,
+            e.reach and string.format("%.1f", e.reach) or "?", e.safe and string.format("%.1f", e.safe) or "?", note))
+        Learn.save()
+    end
+end
+
+-- golpe enviado: espera a confirmacao do servidor por 0.7s
+function Learn.onAttack(target, dist, magic)
+    if not Learn.on or not target then return end
+    local p = {obj = target, d = dist, t = os.clock(), magic = magic, name = mobKey(target, magic)}
+    table.insert(Learn.pending, p)
+    task.delay(0.7, function()
+        for i, q in ipairs(Learn.pending) do
+            if q == p then
+                table.remove(Learn.pending, i)
+                local e = Learn.entry(p.name)
+                local b = tostring(math.floor(p.d))
+                e.buckets[b] = e.buckets[b] or {tries = 0, hits = 0}
+                e.buckets[b].tries += 1
+                e.attacks += 1
+                if p.hit then
+                    e.buckets[b].hits += 1
+                    e.hits += 1
+                end
+                local st = e.buckets[b]
+                Learn.say(string.format("%s %s a %.1f studs -> %s  (faixa %s: %d/%d)", p.name,
+                    p.magic and "magia" or "golpe", p.d, p.hit and "ACERTOU" or "errou", b, st.hits, st.tries))
+                -- errou varias vezes DENTRO do alcance que ja acertava: o lugar esta ruim
+                -- (parede, altura, angulo). Muda de posicao em volta do mob.
+                if p.hit then
+                    e.missStreak = 0
+                elseif e.reach and p.d <= e.reach - 0.3 then
+                    e.missStreak = (e.missStreak or 0) + 1
+                    if e.missStreak >= 3 then
+                        e.missStreak = 0
+                        Learn.repoTarget = p.obj
+                        Learn.repoAngle = ((Learn.repoAngle or 0) + 60) % 360
+                        Learn.say(string.format("%s: errou 3x de perto, lugar ruim -> girando %d° em volta",
+                            p.name, Learn.repoAngle))
+                    end
+                end
+                Learn.recompute(p.name)
+                break
+            end
+        end
+    end)
+end
+
+-- servidor confirmou dano perto do alvo do golpe
+function Learn.onDamage(pos, amount)
+    if not Learn.on or typeof(pos) ~= "Vector3" then return end
+    for _, p in ipairs(Learn.pending) do
+        if not p.hit and p.obj.Parent then
+            local tp = getMobPos(p.obj)
+            if tp and (tp - pos).Magnitude < 12 then
+                p.hit = true
+                return
+            end
+        end
+    end
+end
+
+-- voce tomou dano: anota a distancia do mob mais perto
+function Learn.onHurt(lost)
+    local magicNow = weaponMode == "scepter"
+    if not Learn.on then return end
+    local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local best, bestGap
+    local function check(obj)
+        if obj and obj.Parent then
+            local p = getMobPos(obj)
+            if p then
+                local r = Move.dodgeRadius and Move.dodgeRadius(obj) or 1.5
+                local gap = math.max(Move.flat(p - root.Position).Magnitude - r, 0)
+                if not bestGap or gap < bestGap then best, bestGap = obj, gap end
+            end
+        end
+    end
+    check(currentTarget)
+    for obj in pairs(mobs) do check(obj) end
+    if not best or bestGap > 25 then return end
+    local name = mobKey(best, magicNow)
+    local e = Learn.entry(name)
+    table.insert(e.taken, math.floor(bestGap * 10 + 0.5) / 10)
+    while #e.taken > 25 do table.remove(e.taken, 1) end
+    e.hurt += 1
+    Learn.say(string.format("TOMOU %.0f de dano: %s estava a %.1f studs", lost, name, bestGap))
+    Learn.recompute(name)
+end
+
+-- valores aprendidos para o alvo atual (nil se ainda nao sabe)
+-- segura e alcance aprendidos. O alcance EXPLORA: enquanto a faixa logo depois do alcance
+-- nao tiver tentativas suficientes, tenta 1.2 stud mais longe (a espada acerta de mais
+-- longe do que parecia; assim ele descobre sozinho ate onde da)
+function Learn.ranges(target, magic, base)
+    if not Learn.on or not target then return nil end
+    local e = Learn.data[mobKey(target, magic)]
+    local reach = (e and e.reach) or base
+    local safe = e and e.safe
+    if reach then
+        local nb = tostring(math.floor(reach + 1))
+        local st = e and e.buckets[nb]
+        local cap = magic and 120 or 30
+        if (not st or st.tries < Learn.MIN_TRIES) and reach + 1.2 <= cap then
+            return safe, reach + 1.2, true
+        end
+    end
+    return safe, reach, false
+end
+
+function Learn.report()
+    local lines = {"RX HUB - DISTÂNCIAS APRENDIDAS", ""}
+    for name, e in pairs(Learn.data) do
+        table.insert(lines, string.format("%s: alcance %s | segura %s | golpes %d (acertos %d) | hits tomados %d",
+            name, e.reach and string.format("%.1f", e.reach) or "?", e.safe and string.format("%.1f", e.safe) or "?",
+            e.attacks or 0, e.hits or 0, e.hurt or 0))
+        local bs = {}
+        for b, st in pairs(e.buckets) do table.insert(bs, {tonumber(b), st}) end
+        table.sort(bs, function(a, b) return a[1] < b[1] end)
+        for _, x in ipairs(bs) do
+            table.insert(lines, string.format("   %2d-%2d studs: %d/%d acertos (%d%%)", x[1], x[1] + 1,
+                x[2].hits, x[2].tries, math.floor(x[2].hits / x[2].tries * 100 + 0.5)))
+        end
+        if #e.taken > 0 then
+            table.insert(lines, "   hits tomados a: " .. table.concat(e.taken, ", "))
+        end
+    end
+    table.insert(lines, "")
+    table.insert(lines, "CÁLCULOS:")
+    for _, l in ipairs(Learn.log) do table.insert(lines, l) end
+    return table.concat(lines, "\n")
+end
+
+-- mini console (janelinha arrastavel com as ultimas contas)
+function Learn.makeConsole()
+    if Learn.frame then return end
+    local f = Instance.new("Frame")
+    f.Name = "RXLearnConsole"
+    f.Size = UDim2.fromOffset(360, 190)
+    f.Position = UDim2.new(1, -380, 1, -230)
+    f.BackgroundColor3 = COLORS.bg
+    f.BackgroundTransparency = 0.05
+    f.Visible = Learn.show
+    f.Parent = gui
+    corner(f, 10)
+    stroke(f, COLORS.stroke, 1, 0.3)
+    local head = Instance.new("TextButton")
+    head.Size = UDim2.new(1, 0, 0, 24)
+    head.BackgroundColor3 = COLORS.header
+    head.Text = "  APRENDIZADO DE DISTÂNCIA"
+    head.TextColor3 = COLORS.accent
+    head.Font = Enum.Font.GothamBold
+    head.TextSize = 11
+    head.TextXAlignment = Enum.TextXAlignment.Left
+    head.AutoButtonColor = false
+    head.Parent = f
+    corner(head, 10)
+    local txt = Instance.new("TextLabel")
+    txt.Size = UDim2.new(1, -12, 1, -30)
+    txt.Position = UDim2.fromOffset(6, 27)
+    txt.BackgroundTransparency = 1
+    txt.TextColor3 = Color3.fromRGB(200, 210, 230)
+    txt.Font = Enum.Font.Code
+    txt.TextSize = 10
+    txt.TextWrapped = true
+    txt.TextXAlignment = Enum.TextXAlignment.Left
+    txt.TextYAlignment = Enum.TextYAlignment.Bottom
+    txt.Text = "Ligue o auto aprender e ataque um mob."
+    txt.Parent = f
+    Learn.frame, Learn.text = f, txt
+    function Learn.refresh()
+        local from = math.max(1, #Learn.log - 11)
+        txt.Text = table.concat(Learn.log, "\n", from, #Learn.log)
+    end
+    -- arrastar
+    local drag, start, pos
+    connect(head.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then drag, start, pos = true, i.Position, f.Position end
+    end)
+    connect(UIS.InputChanged, function(i)
+        if drag and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = i.Position - start
+            f.Position = UDim2.new(pos.X.Scale, pos.X.Offset + d.X, pos.Y.Scale, pos.Y.Offset + d.Y)
+        end
+    end)
+    connect(UIS.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then drag = false end
+    end)
+    Learn.refresh()
 end
 
 ----------------------------------------------------------------
@@ -5325,9 +6415,44 @@ function Move.combatAttack(target, inRange, isMagic)
 end
 
 -- distancias do combate (distancia segura, alcance)
+-- DISTANCIAS POR MOB (calculadas pelo relatorio de distancias aprendidas)
+-- keep = distancia segura (fica acima dos hits que tomou), reach = ate onde o golpe acerta bem.
+-- O personagem fica no meio dos dois.
+--  Skeleton:       acerta 100% ate 7 e 91% em 7-8; tomou hits de 3.4 a 7      -> 6.8 / 9.5
+--  SkeletonKnight: acerta 100% ate 11.5; hits de 0.7 a 5.4 (um a 7.8)         -> 8.2 / 11.5
+--  SkeletonArcher: perto acerta 100% (4-7), a 8-9 0%; ele atira de longe       -> 3 / 7
+--  BlueSlime:      5-7 bom, 10+ 0%                                             -> 3 / 6.5
+--  OrangeSlime:    4-7 e 9-11 acertam                                          -> 3.5 / 7
+--  GreenSlime:     6-11 quase nunca acerta: tem que colar                     -> 2 / 4.5
+--  Cetro:          tiros de 27-35 studs nunca acertaram                       -> no maximo 22
+-- espada: fica atacando sem parar quando o mob esta a ate X studs
+CFG.SWORD_SPAM = true
+CFG.SWORD_SPAM_DIST = 14
+CFG.MOB_TUNE = {
+    melee = {
+        Skeleton = {6.8, 9.5}, SkeletonKnight = {8.2, 11.5}, SkeletonArcher = {3, 7},
+        BlueSlime = {3, 6.5}, OrangeSlime = {3.5, 7}, GreenSlime = {2, 4.5}, PinkSlime = {2.5, 5},
+        default = {4, 7},
+    },
+    magic = {
+        SkeletonArcher = {10, 18}, Skeleton = {12, 21}, SkeletonKnight = {13, 21},
+        default = {11, 20},
+    },
+}
+
+function Move.tuneFor(target, magic)
+    local t = magic and CFG.MOB_TUNE.magic or CFG.MOB_TUNE.melee
+    local name = target and mobNameOf(target)
+    return (name and t[name]) or t.default
+end
+
 function Move.combatRanges(magic)
-    local range = magic and CFG.MAGIC_RANGE or CFG.ATTACK_RANGE
-    local keep = magic and CFG.MAGIC_KEEP or CFG.KEEP_DISTANCE
+    local tune = Move.tuneFor(currentTarget, magic)
+    local keep, range = tune[1], tune[2]
+    if not magic then
+        -- espada: fica mais colado para o golpe acertar (antes ficava longe demais)
+        keep = keep * 0.6
+    end
     return math.min(keep, range - 1), range
 end
 
@@ -5945,6 +7070,7 @@ stage("3/9 Tela (ScreenGui)", function()
     gui = Instance.new("ScreenGui")
     gui.Name = "WorkspaceHubGradual"
     gui.ResetOnSpawn = false
+    gui.Enabled = false -- aparece quando a tela de carregamento terminar
     gui:SetAttribute("jobId", game.JobId)
     gui:SetAttribute("startedAt", os.clock())
 
@@ -6572,10 +7698,11 @@ stage("6/9 Abas", function()
         local weaponButton
         local weaponLabels = {
             auto = "Arma: AUTOMÁTICA (clique para trocar)",
-            sword = "Modo: ESPADA (clique para trocar)",
-            scepter = "Modo: CETRO (clique para trocar)",
+            sword = "Arma: ESPADA (clique para trocar)",
+            hammer = "Arma: TOY HAMMER (clique para trocar)",
+            scepter = "Arma: CETRO (clique para trocar)",
         }
-        local weaponNext = {sword = "scepter", scepter = "sword", auto = "sword"}
+        local weaponNext = {sword = "hammer", hammer = "scepter", scepter = "sword", auto = "sword"}
         weaponButton = makeButton(page, weaponLabels[weaponMode], nil, function()
             weaponMode = weaponNext[weaponMode]
             weaponButton.Text = weaponLabels[weaponMode]
@@ -6624,152 +7751,6 @@ stage("6/9 Abas", function()
         mobGroup("Slimes", function(n) return n:lower():find("slime", 1, true) ~= nil end)
         mobGroup("Esqueletos  •  ruínas", function(n) return n:lower():find("skeleton", 1, true) ~= nil end)
 
-        makeSection(page, "DISTÂNCIAS")
-
-        makeInput(page, "Raio de busca (0 = tudo)", CFG.SEARCH_RANGE, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0 and n <= 100000 then
-                CFG.SEARCH_RANGE = n
-                currentTarget = nil
-                waypoints = nil
-            end
-            box.Text = tostring(CFG.SEARCH_RANGE)
-        end)
-
-        makeSection(page, "CÂMERA")
-        Move.aim.camToggle = makeToggle(page, "Câmera atrás do personagem seguindo a mira", Move.aim.camFollow, function(v)
-            Move.aim.camFollow = v
-        end)
-        makeInput(page, "Distância da câmera (studs)", Move.aim.camDist, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 4 and n <= 60 then Move.aim.camDist = n end
-            box.Text = tostring(Move.aim.camDist)
-        end)
-
-        makeSection(page, "GOLPE")
-        makeInput(page, "Espada bate a partir de (studs)", CFG.SWORD_HIT_DIST, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 1 and n <= 60 then CFG.SWORD_HIT_DIST = n end
-            box.Text = tostring(CFG.SWORD_HIT_DIST)
-        end)
-        makeInfo(page, "Clica no mob como você faria (a espada bate e o cetro lança a magia na direção dele). Cetro com o mob fora da tela: tiro pelo RequestShoot.")
-
-        makeSection(page, "GRAVAR MAGIA")
-        local recSeconds = 10
-        makeInput(page, "Gravar por (segundos)", recSeconds, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 2 and n <= 120 then recSeconds = math.floor(n) end
-            box.Text = tostring(recSeconds)
-        end)
-        local recStatus
-        makeButton(page, "Gravar a magia (lance na mão)", COLORS.accent, function()
-            if Move.recording then
-                return
-            end
-            task.spawn(function()
-                local wasOn = farmEnabled
-                if wasOn and farmToggle then
-                    farmToggle.set(false) -- para o auto mob nao lancar junto
-                end
-                local endT = os.clock() + recSeconds
-                task.spawn(function()
-                    while Move.recording or os.clock() < endT do
-                        if recStatus then
-                            recStatus.Text = string.format("GRAVANDO... %.0fs | cliques: %d",
-                                math.max(endT - os.clock(), 0), Move.rec and #Move.rec.clicks or 0)
-                        end
-                        task.wait(0.25)
-                        if os.clock() > endT + 1 then break end
-                    end
-                end)
-                local ok, res = pcall(Move.recordMagic, recSeconds)
-                Move.recording = false
-                if recStatus then
-                    recStatus.Text = ok and (tostring(res) .. " cliques gravados. Log copiado (Ctrl+V) e salvo em hub_magia.txt")
-                        or ("Erro: " .. tostring(res))
-                end
-            end)
-        end)
-        recStatus = makeInfo(page, "Clique em gravar e lance a magia nos mobs na mão. O auto mob para durante a gravação.", "status")
-
-        makeSection(page, "DESVIO (NÃO TOMAR HIT)")
-        makeToggle(page, "Recuar quando o slime vier", CFG.DODGE, function(v)
-            CFG.DODGE = v
-        end)
-        makeToggle(page, "Sempre golpear o alvo", CFG.ALWAYS_SWING, function(v)
-            CFG.ALWAYS_SWING = v
-        end)
-        makeToggle(page, "Tomou hit: aumentar distância", CFG.DODGE_LEARN, function(v)
-            CFG.DODGE_LEARN = v
-        end)
-        makeInput(page, "Sensibilidade (studs/s)", CFG.DODGE_SPEED, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0.5 and n <= 30 then CFG.DODGE_SPEED = n end
-            box.Text = tostring(CFG.DODGE_SPEED)
-        end)
-        makeInput(page, "Velocidade do recuo", CFG.DODGE_RUN, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 10 and n <= 200 then CFG.DODGE_RUN = n end
-            box.Text = tostring(CFG.DODGE_RUN)
-        end)
-        makeInput(page, "Previsão (s)", CFG.DODGE_LOOKAHEAD, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0 and n <= 2 then CFG.DODGE_LOOKAHEAD = n end
-            box.Text = tostring(CFG.DODGE_LOOKAHEAD)
-        end)
-        makeInput(page, "Folga extra ao recuar", CFG.DODGE_MARGIN, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0 and n <= 20 then CFG.DODGE_MARGIN = n end
-            box.Text = tostring(CFG.DODGE_MARGIN)
-        end)
-        makeInput(page, "Tempo de recuo (s)", CFG.DODGE_TIME, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0.1 and n <= 3 then CFG.DODGE_TIME = n end
-            box.Text = tostring(CFG.DODGE_TIME)
-        end)
-        makeInfo(page, "Calcula a posição dos slimes todo frame e recua antes de chegarem. Mais previsão = recua mais cedo.")
-
-        Move.keepBox = makeInput(page, "Distância segura", CFG.KEEP_DISTANCE, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0 and n < CFG.ATTACK_RANGE then
-                CFG.KEEP_DISTANCE = n
-            end
-            box.Text = tostring(CFG.KEEP_DISTANCE)
-        end)
-
-        makeInput(page, "Alcance da espada", CFG.ATTACK_RANGE, function(text, box)
-            local n = tonumber(text)
-            if n and n > CFG.KEEP_DISTANCE and n <= 50 then
-                CFG.ATTACK_RANGE = n
-            end
-            box.Text = tostring(CFG.ATTACK_RANGE)
-        end)
-
-        makeInfo(page, "Fica entre a distância segura e o alcance da espada. A segura precisa ser menor que o alcance.")
-
-        makeInput(page, "Distância segura (cetro)", CFG.MAGIC_KEEP, function(text, box)
-            local n = tonumber(text)
-            if n and n >= 0 and n < CFG.MAGIC_RANGE then CFG.MAGIC_KEEP = n end
-            box.Text = tostring(CFG.MAGIC_KEEP)
-        end)
-
-        makeInput(page, "Alcance da magia (cetro)", CFG.MAGIC_RANGE, function(text, box)
-            local n = tonumber(text)
-            if n and n > CFG.MAGIC_KEEP and n <= 300 then CFG.MAGIC_RANGE = n end
-            box.Text = tostring(CFG.MAGIC_RANGE)
-        end)
-
-        makeSection(page, "STATUS")
-        farmStatus = makeInfo(page, "Auto Mob desligado", "status")
-
-        makeButton(page, "Diagnóstico de slimes (copia log)", COLORS.accent, function()
-            task.spawn(function()
-                local ok, err = pcall(diagnoseSlimes)
-                if not ok then
-                    log("ERRO no diagnostico: " .. tostring(err))
-                end
-            end)
-        end)
     end)
 
     makePage("AUTO BOSS", function(page)
@@ -7499,7 +8480,6 @@ stage("6/9 Abas", function()
         B.add("farm", "Auto farm de recursos", Tree.toggle, "J")
         B.add("aim", "Aim FOV", Move.aim.onToggle, nil)
         B.add("aimlock", "Mira travada no mob", Move.aim.lockToggle, nil)
-        B.add("camera", "Câmera seguindo a mira", Move.aim.camToggle, nil)
         B.add("speed", "Speed", Move.speedToggle, nil)
         B.add("mount", "Auto equipar cavalo", Move.mount and Move.mount.toggle, nil)
         B.add("hitboxes", "Hitboxes", hitToggle, "H")
@@ -7552,6 +8532,15 @@ stage("6/9 Abas", function()
         end)
         B.makeOverlay(gui)
 
+        makeSection(page, "CARREGAMENTO")
+        local skippedList = {}
+        for n in pairs(CFG.SKIPPED or {}) do table.insert(skippedList, n) end
+        makeInfo(page, #skippedList > 0 and ("Partes puladas (derrubaram o jogo antes): " .. table.concat(skippedList, ", "))
+            or "Nenhuma parte pulada.", #skippedList > 0 and "warn" or "status")
+        makeButton(page, "TENTAR CARREGAR TUDO DE NOVO (próxima execução)", nil, function()
+            if writefile then pcall(writefile, "hub_pular.json", "[]") end
+        end)
+
         makeSection(page, "MENU")
         makeButton(page, "DESATIVAR TUDO", COLORS.danger, unload)
     end)
@@ -7591,7 +8580,6 @@ stage("8/9 Sistema de Farm", function()
     end)
     pcall(Equip.listen)
     pcall(Move.listenKills)
-    pcall(Console.listenAll)
 
     log("   clique: VIM=" .. tostring(VIM ~= nil)
         .. " mouse1click=" .. tostring(mouse1click ~= nil)
@@ -7702,6 +8690,11 @@ stage("8/9 Sistema de Farm", function()
 end)
 
 -- ===== AUTO BOSS: sistema proprio (nao usa a lista nem o loop do Auto Mob) =====
+-- escutar todos os remotes (aba CONSOLE) em etapa separada: se derrubar, e pulada
+stage("8a Console de remotes", function()
+    pcall(Console.listenAll)
+end)
+
 stage("8c Auto Boss", function()
     local Bo = CFG.Boss
     Bo.found = {}       -- [obj] = chave do boss ("Morten" / "Nutcracker")
@@ -8083,8 +9076,8 @@ stage("8c Auto Boss", function()
             end
         end
 
-        status(string.format("[%s] %s: %s (%.0f studs)\n%s | %s", C.label, minion and "Minion" or "Boss",
-            target.Name, edge, tool and tool.Name or (magic and "cetro" or "espada"), tostring(what)))
+        status(string.format("[%s] %s: %s (%.0f studs)%s\n%s | %s", C.label, minion and "Minion" or "Boss",
+            target.Name, edge, Move.hpText(target), tool and tool.Name or (magic and "cetro" or "espada"), tostring(what)))
     end
 
     task.spawn(function()
@@ -8593,8 +9586,21 @@ stage("9/9 Teclas", function()
     end)
 end)
 
+pcall(function() if gui then gui.Enabled = true end end)
+Loader.finish(loadFailed)
 if loadFailed then
     log("=== Carregamento interrompido. Cole o log aqui para ver o erro ===")
 else
     log("=== RX HUB carregado! H/N/G/J/M/F6 ===")
+end
+-- carregou ate o fim: a proxima execucao nao precisa pular nada novo
+task.delay(5, function() setPhase("fim", true) end)
+if CFG.CRASHED_AT then
+    pcall(function()
+        local skipped = {}
+        for n in pairs(CFG.SKIPPED) do table.insert(skipped, n) end
+        game:GetService("StarterGui"):SetCore("SendNotification", {Title = "RX HUB",
+            Text = "Da última vez fechou em: " .. CFG.CRASHED_AT ..
+                (#skipped > 0 and (". Pulando: " .. table.concat(skipped, ", ")) or ""), Duration = 12})
+    end)
 end
